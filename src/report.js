@@ -42,7 +42,7 @@ export function makeReport({ title, tested = '', conditions = '', entries: all }
     if (refused.rows.length > MAX_ROWS) lines.push('', `${refused.rows.length - MAX_ROWS} more kinds aren't shown.`);
     lines.push('');
   }
-  if (!ignored.length && !refused.rows.length && !unreadable) lines.push('The server refused nothing, and no ignored condition was found.', '');
+  if (!ignored.length && !unreadable) lines.push(nothingIgnored(entries), '');
   if (refused.everyday.length) lines.push(`Everyday answers that are not listed above: ${refused.everyday.map(([status, times]) => `${ORDINARY[status]} (${status}) ${count(times, 'time')}`).join(', ')}.`, '');
   lines.push(...whatWasUsed(entries));
   return { markdown: finish(lines), ignored, unreadable, requests: all.length };
@@ -61,6 +61,16 @@ function explainIgnored(ignored, conditions) {
   explain('only-if-unchanged', "Only if the file hasn't changed", 'If-Match', 'The file had changed or was gone.');
   lines.push('', `Anything built on this, such as a lock or a "create once" step, isn't safe on this server. ${conditions}`.trim());
   return lines;
+}
+
+// "Nothing was found" and "nothing was tried" are different results.
+function nothingIgnored(entries) {
+  const asked = entries.filter((entry) => ['PUT', 'POST', 'DELETE'].includes(entry.method) && (entry['if-none-match'] || entry['if-match']));
+  const kept = asked.filter(({ status }) => status === 412).length;
+  const found = '**No ignored condition was found.**';
+  if (!asked.length) return `${found} But no request asked for one, such as "save this only if the file doesn't exist", so locks weren't tested.`;
+  if (!kept) return `${found} But the server never had to say no: in ${count(asked.length, 'request')} with a condition, none was refused for it. To test a lock, let two programs try to take it.`;
+  return `${found} The server said no ${count(kept, 'time')} because a condition wasn't met, which is what a lock needs.`;
 }
 
 function groupRefusals(entries) {
