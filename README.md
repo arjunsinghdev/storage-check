@@ -20,6 +20,8 @@ Six well-known tools, each used by several programs at once, on five servers. [S
 
 In each case the report named the cause and the file. Garage says openly that it [doesn't support these conditions](https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/). The trouble is that nothing tells you when a tool depends on them. The number of lost rows changes from run to run.
 
+**Could the recorder be the cause?** No. The same tools lose the same way [straight against Garage](https://github.com/arjunsinghdev/storage-check/actions/runs/53028714113), without the recorder, in every one of 3 to 5 rounds, and nothing on the other four servers. That includes Delta Lake 1.8.0. When [a small guard](test/direct/guard.js) in front of Garage refuses what Garage should have refused, nothing is lost there either. (Terraform and Lance weren't part of this second test.)
+
 ## Check a server you already run
 
 Add one step after your server has started. Your tests then talk to port 9100, and everything is passed on.
