@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import http from 'node:http';
+import net from 'node:net';
+import { afterEach, test } from 'node:test';
+import { createProxy } from '../src/proxy.js';
+
+const open = [];
+afterEach(() => {
+  for (const server of open.splice(0)) {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+async function listen(server) {
+  open.push(server);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+// Starts a pretend storage server with the recorder in front of it.
+async function setUp(handler) {
+  const port = await listen(http.createServer(handler));
+  const entries = [];
+  const proxyPort = await listen(createProxy({ host: '127.0.0.1', port }, (entry) => entries.push(entry)));
+  return { url: `http://127.0.0.1:${proxyPort}`, port: proxyPort, entries };
+}
+
+const saved = async (entries, number = 1) => {
+  for (let i = 0; i < 200 && entries.length < number; i++) await new Promise((done) => setTimeout(done, 5));
+  assert.equal(entries.length, number);
+};
+
+test('passes the request on exactly as it was sent', async () => {
+  let seen;
+  const { port, entries } = await setUp((request, response) => {
+    seen = { method: request.method, url: request.url, headers: request.rawHeaders };
+    response.end('ok');
+  });
+  const socket = net.connect(port, '127.0.0.1');
+  const headers = ['Host: b.localhost:9000', 'Authorization: AWS4 secret-signature', 'X-Amz-Meta-Name: caf\u00e9  two', 'x-amz-meta-a_b: 1', 'x-amz-meta-a_b: 2'];
+  socket.write(Buffer.from(`GET /b/a%2Fb//c?x-id=GetObject&prefix=a+b%20c HTTP/1.1\r\n${headers.join('\r\n')}\r\nConnection: close\r\n\r\n`, 'latin1'));
+  await once(socket, 'data');
+  assert.equal(seen.url, '/b/a%2Fb//c?x-id=GetObject&prefix=a+b%20c');
+  const pairs = headers.flatMap((line) => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 2)]);
+  assert.deepEqual(seen.headers.slice(0, pairs.length), pairs);
+  await saved(entries);
+  assert.ok(!JSON.stringify(entries).includes('secret-signature'));
+});
+
+test('carries large files both ways without changing them', async () => {
+  const { url } = await setUp((request, response) => request.pipe(response));
+  const file = randomBytes(20 * 1024 * 1024);
+  const answer = await fetch(`${url}/b/a`, { method: 'PUT', body: file });
+  const hash = (data) => createHash('sha256').update(data).digest('hex');
+  assert.equal(hash(Buffer.from(await answer.arrayBuffer())), hash(file));
+});
+
+test('an upload without a body stays without a body', async () => {
+  let headers;
+  const { port } = await setUp((request, response) => {
+    headers = request.headers;
+    response.end();
+  });
+  const socket = net.connect(port, '127.0.0.1');
+  socket.write('PUT /bucket HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+  await once(socket, 'data');
+  assert.equal(headers['content-length'], '0');
+  assert.equal(headers['transfer-encoding'], undefined);
+});
+
+test('answers without a body keep their headers', async () => {
+  const { url } = await setUp((request, response) => {
+    response.writeHead(request.method === 'HEAD' ? 200 : 204, { 'Content-Length': request.method === 'HEAD' ? 1234 : 0, ETag: '"a"' });
+    response.end();
+  });
+  const head = await fetch(`${url}/b/a`, { method: 'HEAD' });
+  assert.equal(head.headers.get('content-length'), '1234');
+  assert.equal(head.headers.get('etag'), '"a"');
+  assert.equal((await fetch(`${url}/b/a`, { method: 'DELETE' })).status, 204);
+});
+
+test('records what the report needs, and no signatures', async () => {
+  const { url, entries } = await setUp((request, response) => {
+    response.writeHead(501, { 'Content-Type': 'application/xml' });
+    response.end('<Error><Code>NotImplemented</Code><Message>No tags here</Message></Error>');
+  });
+  await fetch(`${url}/b/a?tagging&X-Amz-Signature=secret`, { method: 'PUT', body: 'x', headers: { 'If-None-Match': '*', 'x-amz-acl': 'private' } }).then((answer) => answer.text());
+  await saved(entries);
+  const { host, ...rest } = entries[0];
+  assert.deepEqual(rest, {
+    method: 'PUT', path: '/b/a', query: ['tagging'], options: ['x-amz-acl'], 'if-none-match': '*',
+    begin: 1, end: 2, status: 501, code: 'NotImplemented', message: 'No tags here',
+  });
+});
+
+test('reads the ETag, or a hidden error, from the body of a copy or multipart upload', async () => {
+  const { url, entries } = await setUp((request, response) => {
+    response.end(request.method === 'POST' ? '<Error><Code>InternalError</Code></Error>' : '<CopyObjectResult><ETag>&quot;abc&quot;</ETag></CopyObjectResult>');
+  });
+  await fetch(`${url}/b/a`, { method: 'PUT', headers: { 'x-amz-copy-source': '/b/c' } }).then((answer) => answer.text());
+  await fetch(`${url}/b/a?uploadId=1`, { method: 'POST' }).then((answer) => answer.text());
+  await saved(entries, 2);
+  assert.equal(entries[0].etag, '"abc"');
+  assert.deepEqual([entries[1].status, entries[1].code], [200, 'InternalError']);
+});
+
+test('shows which requests overlapped', async () => {
+  const waiting = [];
+  const { url, entries } = await setUp((request, response) => {
+    waiting.push(response);
+    if (waiting.length === 2) for (const each of waiting) each.end();
+  });
+  await Promise.all([fetch(`${url}/b/1`), fetch(`${url}/b/2`)]);
+  await saved(entries, 2);
+  assert.ok(entries[0].begin < entries[1].end && entries[1].begin < entries[0].end);
+});
+
+test('a server that is not there gives 502', async () => {
+  const entries = [];
+  const port = await listen(createProxy({ host: '127.0.0.1', port: 1 }, (entry) => entries.push(entry)));
+  assert.equal((await fetch(`http://127.0.0.1:${port}/b/a`)).status, 502);
+  await saved(entries);
+  assert.deepEqual([entries[0].status, entries[0].end, entries[0].code], [0, undefined, 'ECONNREFUSED']);
+});
+
+test('a test that gives up early is recorded as having no answer', async () => {
+  let serverSawIt;
+  const gone = new Promise((done) => (serverSawIt = done));
+  const { url, entries } = await setUp((request, response) => response.on('close', serverSawIt));
+  await assert.rejects(fetch(`${url}/b/a`, { method: 'PUT', body: 'x', signal: AbortSignal.timeout(100) }));
+  await gone;
+  await saved(entries);
+  assert.deepEqual([entries[0].status, entries[0].end, entries[0].code], [0, undefined, 'ClientLeft']);
+});
+
+test('an answer that breaks off halfway breaks off for the test too', async () => {
+  const { url, entries } = await setUp((request, response) => {
+    response.writeHead(200, { 'Content-Length': 1000 });
+    response.write('half');
+    setTimeout(() => response.destroy(), 20);
+  });
+  await assert.rejects(fetch(`${url}/b/a`).then((answer) => answer.text()));
+  await saved(entries);
+});
+
+test('an early refusal reaches the test while it is still uploading', async () => {
+  const { url } = await setUp((request, response) => {
+    response.writeHead(412);
+    response.end();
+  });
+  const answer = await fetch(`${url}/b/a`, { method: 'PUT', body: randomBytes(5 * 1024 * 1024) });
+  assert.equal(answer.status, 412);
+});

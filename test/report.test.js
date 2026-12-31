@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { makeReport } from '../src/report.js';
+
+const server = { title: 'Garage', image: 'dxflrs/garage:v2.6.0', conditions: 'KNOWN LIMIT' };
+const entry = (method, status, extra = {}) => ({ method, host: '127.0.0.1:9000', path: '/b/a', query: [], options: [], begin: 1, end: 2, status, ...extra });
+
+test('says so when the tests never reached the server', () => {
+  const { markdown, requests } = makeReport({ ...server, entries: [] });
+  assert.equal(requests, 0);
+  assert.match(markdown, /nothing was checked/);
+});
+
+test('explains an ignored condition', () => {
+  const { markdown, ignored } = makeReport({ ...server, entries: [entry('PUT', 200), entry('PUT', 200, { begin: 3, end: 4, 'if-none-match': '*' })] });
+  assert.equal(ignored.length, 1);
+  assert.match(markdown, /Ignored without an error/);
+  assert.match(markdown, /ignored 1 time\./);
+  assert.match(markdown, /<code>b\/a<\/code>/);
+  assert.match(markdown, /KNOWN LIMIT/);
+});
+
+test('groups refusals and leaves everyday answers out', () => {
+  const refusal = entry('PUT', 501, { query: ['tagging'], code: 'NotImplemented', message: 'no tags' });
+  const { markdown } = makeReport({ ...server, entries: [refusal, refusal, entry('GET', 404), entry('PUT', 412), entry('GET', 304), entry('GET', 200)] });
+  assert.match(markdown, /\| PutObjectTagging \| 2 \| 501 NotImplemented \| no tags \| The server doesn't have this feature\. \|/);
+  assert.match(markdown, /3 requests got an everyday "no"/);
+  assert.equal(markdown.match(/^\| (?!Operation)/gm).length, 1);
+});
+
+test('a missing bucket is not an everyday answer', () => {
+  const { markdown } = makeReport({ ...server, entries: [entry('GET', 404, { code: 'NoSuchBucket' })] });
+  assert.match(markdown, /`buckets` input/);
+});
+
+test('a clean run says so', () => {
+  const { markdown, ignored } = makeReport({ ...server, entries: [entry('GET', 200)] });
+  assert.deepEqual(ignored, []);
+  assert.match(markdown, /refused nothing/);
+});
+
+test('names and messages from outside cannot change the page', () => {
+  const nasty = 'x|</code><img src=x>\n# big `y` [link](http://e) @someone';
+  const { markdown } = makeReport({ ...server, entries: [entry('PUT', 400, { code: nasty, message: nasty }), entry('PUT', 200, { path: `/b/${encodeURIComponent(nasty)}` }), entry('PUT', 200, { path: `/b/${encodeURIComponent(nasty)}`, begin: 3, end: 4, 'if-none-match': '*' })] });
+  assert.ok(!markdown.includes('<img') && !markdown.includes('\n# big') && !markdown.includes('[link]') && !markdown.includes('@someone'));
+});

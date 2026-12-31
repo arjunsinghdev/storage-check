@@ -1,0 +1,43 @@
+name: Storage check
+description: Run your own storage tests on real S3-style servers, and see what each one refused or ignored
+inputs:
+  server:
+    description: 'The server to test on: garage, seaweedfs, rustfs, versitygw or minio'
+    required: true
+  buckets:
+    description: Buckets to create first, separated by spaces or commas
+    default: ''
+  port:
+    description: Port your tests connect to on this machine
+    default: '9000'
+  access-key:
+    description: Access key your tests use. Leave it out to get a random one
+    default: ''
+  secret-key:
+    description: Secret key your tests use. Leave it out to get a random one
+    default: ''
+  region:
+    description: Region your tests use
+    default: us-east-1
+  image:
+    description: Docker image to use instead of the built-in version, such as dxflrs/garage:v2.5.0
+    default: ''
+  set-env:
+    description: Set AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION for the steps that follow
+    default: 'true'
+  fail-on-ignored:
+    description: Fail the job if the server said yes to a condition but did not apply it
+    default: 'false'
+outputs:
+  endpoint:
+    description: Address of the server, such as http://127.0.0.1:9000
+  access-key:
+    description: Access key to use
+  secret-key:
+    description: Secret key to use
+  region:
+    description: Region to use
+runs:
+  using: node24
+  main: src/start.js
+  post: src/finish.js

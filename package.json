@@ -1,0 +1,9 @@
+{
+  "name": "storage-check",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run your own storage tests on real S3-style servers, and see what each one refused or ignored",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test" }
+}

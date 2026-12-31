@@ -1,0 +1,13 @@
+// start.js runs this as a separate process, so the recorder keeps going while your tests run.
+// Usage: node recorder.js LISTEN_PORT SERVER_PORT LOG_FILE
+import { openSync, writeSync } from 'node:fs';
+import { createProxy } from './proxy.js';
+
+const [listenPort, serverPort, logFile] = process.argv.slice(2);
+const log = openSync(logFile, 'a');
+const save = (entry) => writeSync(log, JSON.stringify(entry) + '\n');
+
+const proxy = createProxy({ host: '127.0.0.1', port: Number(serverPort) }, save);
+proxy.on('error', (error) => process.send({ error: error.code }, () => process.exit(1)));
+// No address given, so containers can reach it too, the same as with GitHub's own `services:`.
+proxy.listen(Number(listenPort), () => process.send({ ready: true }));
