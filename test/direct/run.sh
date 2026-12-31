@@ -70,6 +70,10 @@ for bucket in "${buckets[@]}"; do
       echo "RESULT curl: create $new, create again $again (file says '$now'), save with an old ETag $stale (file says '$(cat "$work/answer.txt")')" ;;
     tofu) bash "$here/../tools/terraform.sh" tofu "$bucket" ;;
     tofu-new-project) NEW_PROJECT=1 bash "$here/../tools/terraform.sh" tofu "$bucket" ;;
+    pyn) # Pyn's own storage tests, built by real-projects.yml
+      chmod +x pyn-s3-tests
+      PYN_S3_TEST_ENDPOINT="$AWS_ENDPOINT_URL" PYN_S3_TEST_BUCKET="$bucket" PYN_S3_TEST_REGION=us-east-1 PYN_S3_TEST_PATH_STYLE=true \
+        PYN_S3_TEST_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" PYN_S3_TEST_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY" ./pyn-s3-tests --ignored real_endpoint:: ;;
     deltalake==*) python "$tool" "$here/../tools/tables.py" delta "$bucket" ;;
     icechunk==* | slatedb==*) python "$tool" "$here/../tools/writers.py" "${tool%%==*}" "$bucket" ;;
   esac
