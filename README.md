@@ -8,17 +8,19 @@ This GitHub Action watches the requests your own tests send. It reports when the
 
 ## What it has found
 
-Six well-known tools, each used by several programs at once, on five servers. [See the run](https://github.com/arjunsinghdev/storage-check/actions/runs/52996494048), or [the tests](test/tools).
+Six well-known tools, each used by several programs at once, on five servers. [See the run](https://github.com/arjunsinghdev/storage-check/actions/runs/53031104222), or [the tests](test/tools).
 
 | Tool | Garage 2.6.0 | SeaweedFS, RustFS, Versity Gateway, MinIO |
 |---|---|---|
-| Terraform 1.17.3 and OpenTofu 1.13.14, with `use_lockfile` | The lock didn't hold. Two people changed one project at once. The second was told "Apply complete", but their change is missing from the saved state | Safe: the second was refused |
-| Delta Lake 1.7.0 (Python) | 16 of 41 saved rows were lost, without an error | Safe: nothing lost |
-| Lance 15.0.0 (Python) | 11 of 41 saved rows were lost, without an error | Safe: nothing lost |
-| Icechunk 2.6.1 (Python) | 19 of 40 commits were lost, without an error | Safe: nothing lost |
+| Terraform 1.17.3 and OpenTofu 1.13.14, with `use_lockfile` | The lock didn't hold. Two people changed one project at once, and the second save replaced the first. The first person's change is missing from the saved state, and all they saw was an error about releasing the lock | Safe: the second was refused |
+| Delta Lake 1.8.0 (Python) | 16 of 41 saved rows were lost, without an error | Safe: nothing lost |
+| Lance 15.0.0 (Python) | 9 of 41 saved rows were lost, without an error | Safe: nothing lost |
+| Icechunk 2.6.1 (Python) | 18 of 40 commits were lost, without an error | Safe: nothing lost |
 | SlateDB 0.19.0 (Python) | A writer that should have been shut out kept writing for a while. 4 of its rows were lost, though it was told they were saved | Safe: it was shut out at once |
 
 In each case the report named the cause and the file. Garage says openly that it [doesn't support these conditions](https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/). The trouble is that nothing tells you when a tool depends on them. The number of lost rows changes from run to run.
+
+**Could the recorder be the cause?** No. The same tools lose the same way [straight against Garage](test/direct), without the recorder, in every one of 3 to 5 rounds, and nothing on the other four servers. When [a small guard](test/direct/guard.js) in front of Garage refuses what Garage should have refused, nothing is lost there either. (Terraform and Lance weren't part of this second test.)
 
 ## Check a server you already run
 
