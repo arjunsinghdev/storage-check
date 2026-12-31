@@ -26,6 +26,7 @@ test('only-if-new: quiet when the first save failed', () => {
   assert.deepEqual(kinds(request('PUT', 1, 2, 500), save(3, 4, 'b', NEW)), []);
   assert.deepEqual(kinds(request('PUT', 1, undefined, 0), save(3, 4, 'b', NEW)), []);
   assert.deepEqual(kinds(save(1, 2, 'a', { code: 'InternalError' }), save(3, 4, 'b', NEW)), []); // 200 with an error inside
+  assert.deepEqual(kinds(request('PUT', 1, undefined, 200), save(3, 4, 'b', NEW)), []); // the answer broke off halfway
 });
 
 test('only-if-new: quiet when the file may have been removed in between', () => {
@@ -94,5 +95,16 @@ test('stays quick when thousands of requests hit one file', () => {
   const many = Array.from({ length: 20_000 }, (_, i) => save(2 * i, 2 * i + 1, `v${i}`, i % 2 ? VERSION(`v${i - 1}`) : {}));
   const start = performance.now();
   assert.deepEqual(kinds(...many), []);
+  assert.ok(performance.now() - start < 3000);
+});
+
+test('stays small when a bucket is emptied after every test', () => {
+  const entries = [];
+  for (let round = 0; round < 3000; round++) {
+    for (let i = 0; i < 30; i++) entries.push(save(entries.length, entries.length + 0.5, 'a', { path: `/b/${round}/${i}` }));
+    entries.push(request('POST', entries.length, entries.length + 0.5, 200, { path: '/b', query: ['delete'] }));
+  }
+  const start = performance.now();
+  assert.deepEqual(kinds(...entries.slice(0, 1), ...entries.slice(1, 60_000)), []);
   assert.ok(performance.now() - start < 3000);
 });

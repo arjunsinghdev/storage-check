@@ -39,7 +39,7 @@ function changesByFile(entries) {
     const change = {
       operation: name, bucket, key, begin: entry.begin,
       end: entry.end ?? Infinity, // no answer: the server may still act on it later
-      worked: entry.status >= 200 && entry.status < 300 && !entry.code,
+      worked: entry.end !== undefined && entry.status >= 200 && entry.status < 300 && !entry.code,
       etag: bare(entry.etag),
       onlyIfNew: entry['if-none-match']?.trim() === '*',
       onlyIfVersion: entry['if-match']?.trim() === '*' ? undefined : bare(entry['if-match']),
@@ -60,8 +60,9 @@ function changesByFile(entries) {
       wholeBucket.push(change);
     }
   }
-  for (const changes of files.values()) {
-    changes.push(...wholeBucket.filter((removal) => removal.bucket === changes[0].bucket));
+  for (const [file, changes] of files) {
+    if (!changes.some((change) => change.onlyIfNew || change.onlyIfVersion)) files.delete(file); // nothing to judge
+    else changes.push(...wholeBucket.filter((removal) => removal.bucket === changes[0].bucket));
   }
   return files;
 }

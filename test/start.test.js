@@ -24,6 +24,17 @@ test('reads several buckets', () => {
   assert.deepEqual(readInputs().buckets, ['one', 'two', 'three']);
 });
 
+test('takes a server the job already runs', () => {
+  set({ target: 'http://localhost:9000' });
+  const { title, target, port, keys } = readInputs();
+  assert.deepEqual({ title, target, port, keys }, { title: 'localhost:9000', target: { host: '127.0.0.1', port: 9000 }, port: 9100, keys: undefined });
+});
+
+test('gives two jobs on one machine different containers', () => {
+  set({ server: 'minio' });
+  assert.notEqual(readInputs().container, readInputs().container);
+});
+
 test('explains inputs that cannot work', () => {
   const cases = [
     [{ server: 'toString' }, /must be one of: garage/],
@@ -33,9 +44,14 @@ test('explains inputs that cannot work', () => {
     [{ server: 'minio', buckets: 'Bad_Name' }, /can't be a bucket name/],
     [{ server: 'minio', port: '99999' }, /port must be/],
     [{ server: 'garage', region: 'x"\ny' }, /region can only/],
+    [{ server: 'minio', 'fail-on-ignored': 'yes' }, /must be true or false/],
+    [{ server: 'minio', target: 'http://localhost:9000' }, /not both/],
+    [{ target: 'https://example.com' }, /plain address/],
+    [{ target: 'localhost:9000' }, /plain address/],
+    [{ target: 'http://localhost:9000', buckets: 'one' }, /buckets only works with server/],
   ];
   for (const [inputs, message] of cases) {
-    set({ 'access-key': '', 'secret-key': '', buckets: '', port: '', region: '', ...inputs });
+    set({ server: '', target: '', 'access-key': '', 'secret-key': '', buckets: '', port: '', region: '', 'fail-on-ignored': '', ...inputs });
     assert.throws(readInputs, message);
   }
 });

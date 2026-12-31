@@ -3,12 +3,11 @@
 // A server may refuse an upload early: it answers, then cuts the connection while we are still
 // sending. The answer has arrived, but Node drops it, because a failed write closes the whole socket.
 // Here a failed write only ends the sending half. Reading goes on until the server's side ends too.
-import http from 'node:http';
 import net from 'node:net';
 
 const CUT = ['EPIPE', 'ECONNRESET', 'ECONNABORTED'];
 
-class PatientSocket extends net.Socket {
+export class PatientSocket extends net.Socket {
   #cut = false;
 
   #afterWrite(callback) {
@@ -27,11 +26,5 @@ class PatientSocket extends net.Socket {
   _writev(chunks, callback) {
     if (this.#cut) return callback();
     super._writev(chunks, this.#afterWrite(callback));
-  }
-}
-
-export class PatientAgent extends http.Agent {
-  createConnection(options) {
-    return new PatientSocket(options).connect(options);
   }
 }

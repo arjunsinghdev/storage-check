@@ -2,7 +2,7 @@
 # Uses the real AWS command line against the server the action started, the way a project's tests would.
 # Usage: real-server.sh SERVER BUCKET
 set -euo pipefail
-server="$1" bucket="$2"
+server="$1" bucket="$2" logic="$(cd "$(dirname "$0")/../src" && pwd)/ignored.js"
 cd "$(mktemp -d)"
 s3api() { aws s3api "$@" --bucket "$bucket"; }
 
@@ -27,7 +27,7 @@ aws s3 rm --recursive --only-show-errors "s3://$bucket"
 test "$(s3api list-objects-v2 --query 'length(Contents || `[]`)')" = 0
 
 echo "The report agrees with what we just saw"
-node --input-type=module - "$(ls -t "$RUNNER_TEMP"/storage-check-*/requests.jsonl | head -1)" "$second" "$GITHUB_WORKSPACE/storage-check/src/ignored.js" <<'JS'
+node --input-type=module - "$(ls -t "$RUNNER_TEMP"/storage-check-*/requests.jsonl | head -1)" "$second" "$logic" <<'JS'
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const [file, second, source] = process.argv.slice(2);

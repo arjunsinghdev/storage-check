@@ -33,7 +33,7 @@ export const servers = {
     title: 'Versity Gateway',
     image: 'versity/versitygw:v1.12.0',
     port: 7070,
-    options: ({ accessKey, secretKey }) => ['--tmpfs', '/data', '-e', `ROOT_ACCESS_KEY=${accessKey}`, '-e', `ROOT_SECRET_KEY=${secretKey}`],
+    options: ({ accessKey, secretKey, region }) => ['--tmpfs', '/data', '-e', `ROOT_ACCESS_KEY=${accessKey}`, '-e', `ROOT_SECRET_KEY=${secretKey}`, '-e', `VGW_REGION=${region}`],
     command: ['posix', '/data'],
   },
   minio: {

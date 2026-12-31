@@ -3,12 +3,20 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 
+async function runDocker(args) {
+  try {
+    return await run('docker', args, { maxBuffer: 64 * 1024 * 1024 });
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Docker is not installed here. Use a Linux runner that has it.');
+    throw new Error(error.stderr?.trim() || error.message);
+  }
+}
+
 export async function docker(...args) {
-  const { stdout } = await run('docker', args, { maxBuffer: 64 * 1024 * 1024 });
-  return stdout.trim();
+  return (await runDocker(args)).stdout.trim();
 }
 
 export async function containerLogs(name, lines) {
-  const { stdout, stderr } = await run('docker', ['logs', '--tail', String(lines), name], { maxBuffer: 64 * 1024 * 1024 });
+  const { stdout, stderr } = await runDocker(['logs', '--tail', String(lines), name]);
   return `${stdout}${stderr}`.trim();
 }

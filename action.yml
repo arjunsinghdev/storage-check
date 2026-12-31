@@ -1,42 +1,49 @@
 name: Storage check
-description: Run your own storage tests on real S3-style servers, and see what each one refused or ignored
+description: Find out when S3-style storage says yes to your tests and does something else
+author: Arjun Singh
+branding:
+  icon: database
+  color: orange
 inputs:
+  target:
+    description: Address of a server the job already runs, such as http://localhost:9000. Give this or server
+    default: ''
   server:
-    description: 'The server to test on: garage, seaweedfs, rustfs, versitygw or minio'
-    required: true
-  buckets:
-    description: Buckets to create first, separated by spaces or commas
+    description: 'A server to start: garage, seaweedfs, rustfs, versitygw or minio. Give this or target'
     default: ''
   port:
-    description: Port your tests connect to on this machine
-    default: '9000'
+    description: Port your tests connect to. The default is 9100 with target and 9000 with server
+    default: ''
+  buckets:
+    description: Buckets to create first, separated by spaces or commas (only with server)
+    default: ''
   access-key:
-    description: Access key your tests use. Leave it out to get a random one
+    description: Access key your tests use. Leave it out to get a random one (only with server)
     default: ''
   secret-key:
-    description: Secret key your tests use. Leave it out to get a random one
+    description: Secret key your tests use. Leave it out to get a random one (only with server)
     default: ''
   region:
-    description: Region your tests use
-    default: us-east-1
+    description: Region your tests use. The default is us-east-1 (only with server)
+    default: ''
   image:
-    description: Docker image to use instead of the built-in version, such as dxflrs/garage:v2.5.0
+    description: Docker image to use instead of the built-in version, such as dxflrs/garage:v2.5.0 (only with server)
     default: ''
   set-env:
-    description: Set AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION for the steps that follow
+    description: Set AWS_ENDPOINT_URL, and with server also the AWS keys and region, for the steps that follow
     default: 'true'
   fail-on-ignored:
     description: Fail the job if the server said yes to a condition but did not apply it
     default: 'false'
 outputs:
   endpoint:
-    description: Address of the server, such as http://127.0.0.1:9000
+    description: Address your tests should use, such as http://127.0.0.1:9000
   access-key:
-    description: Access key to use
+    description: Access key to use (only with server)
   secret-key:
-    description: Secret key to use
+    description: Secret key to use (only with server)
   region:
-    description: Region to use
+    description: Region to use (only with server)
 runs:
   using: node24
   main: src/start.js

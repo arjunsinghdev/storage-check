@@ -4,18 +4,23 @@ import { once } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
 import { afterEach, test } from 'node:test';
+import { MessageReader } from '../src/message-reader.js';
 import { createProxy } from '../src/proxy.js';
 
 const open = [];
+const sockets = new Set();
 afterEach(() => {
-  for (const server of open.splice(0)) {
-    server.closeAllConnections?.();
-    server.close();
-  }
+  for (const server of open.splice(0)) server.close();
+  for (const socket of sockets) socket.destroy();
+  sockets.clear();
 });
 
 async function listen(server) {
   open.push(server);
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return server.address().port;
@@ -57,19 +62,6 @@ test('carries large files both ways without changing them', async () => {
   const answer = await fetch(`${url}/b/a`, { method: 'PUT', body: file });
   const hash = (data) => createHash('sha256').update(data).digest('hex');
   assert.equal(hash(Buffer.from(await answer.arrayBuffer())), hash(file));
-});
-
-test('an upload without a body stays without a body', async () => {
-  let headers;
-  const { port } = await setUp((request, response) => {
-    headers = request.headers;
-    response.end();
-  });
-  const socket = net.connect(port, '127.0.0.1');
-  socket.write('PUT /bucket HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
-  await once(socket, 'data');
-  assert.equal(headers['content-length'], '0');
-  assert.equal(headers['transfer-encoding'], undefined);
 });
 
 test('answers without a body keep their headers', async () => {
@@ -124,7 +116,7 @@ test('when the server is gone, the test sees a cut connection', async () => {
   const port = await listen(createProxy({ host: '127.0.0.1', port: 1 }, (entry) => entries.push(entry)));
   await assert.rejects(fetch(`http://127.0.0.1:${port}/b/a`));
   await saved(entries);
-  assert.deepEqual([entries[0].status, entries[0].end, entries[0].code], [0, undefined, 'ECONNREFUSED']);
+  assert.deepEqual([entries[0].status, entries[0].end, entries[0].code], [0, undefined, 'ServerClosed']);
 });
 
 test('a test that gives up early is recorded as having no answer', async () => {
@@ -239,4 +231,100 @@ test('a refusal gets through even when the server then cuts the connection', { s
     await saved(entries, i);
     assert.equal(entries.at(-1).status, 412);
   }
+});
+
+// Findings from a review of the first version, which rebuilt each request instead of copying it.
+const raw = async (port, text) => {
+  const socket = net.connect(port, '127.0.0.1');
+  let answer = '';
+  socket.on('data', (chunk) => (answer += chunk)).write(text);
+  await new Promise((done) => socket.on('close', done));
+  return answer;
+};
+
+test('copies every byte of the request and the answer', async () => {
+  const request = [
+    'PUT /b/\u65e5\u672c?x=1 HTTP/1.1', 'Content-Length: 3', 'Content-Disposition: attachment; filename="\u65e5\u672c caf\u00e9.txt"', 'hOsT:x',
+    'x-amz-meta-a_b: 1', 'x-amz-meta-a_b:  2 ', 'Trailer: X-T', 'Connection: close', '', 'abc',
+  ].join('\r\n');
+  const answer = 'HTTP/1.1 200 F\u00efne\r\nTrailer: X-T\r\nContent-Length: 2\r\nx-ODD: \u65e5\r\n\r\nok';
+  let seen = '';
+  const server = net.createServer((socket) => {
+    socket.on('data', (chunk) => {
+      seen += chunk;
+      if (seen.endsWith('abc')) socket.end(answer);
+    });
+  });
+  const entries = [];
+  const port = await listen(createProxy({ host: '127.0.0.1', port: await listen(server) }, (entry) => entries.push(entry)));
+  assert.equal(await raw(port, request), answer);
+  assert.equal(seen, request);
+  await saved(entries);
+  assert.deepEqual([entries[0].path, entries[0].status], ['/b/\u65e5\u672c', 200]);
+});
+
+test('reads chunked bodies and several requests on one connection', async () => {
+  const { port, entries } = await setUp((request, response) => {
+    request.resume().on('end', () => {
+      response.write('part one, ');
+      response.end('part two'); // no length given, so Node sends it in chunks
+    });
+  });
+  const chunked = (path, last) => `PUT ${path} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n${last}\r\n5;note=x\r\nGET /\r\n3\r\n\r\n\n\r\n0\r\nX-Sum: 1\r\n\r\n`;
+  await raw(port, chunked('/b/1', '') + 'HEAD /b/2 HTTP/1.1\r\nHost: x\r\n\r\n' + chunked('/b/3', 'Connection: close\r\n'));
+  await saved(entries, 3);
+  assert.deepEqual(entries.map((entry) => [entry.method, entry.path, entry.status]), [['PUT', '/b/1', 200], ['HEAD', '/b/2', 200], ['PUT', '/b/3', 200]]);
+});
+
+test('an answer only counts once it is complete', async () => {
+  let finish;
+  const { url, entries } = await setUp((request, response) => {
+    if (request.method === 'GET') return response.end();
+    response.writeHead(200).flushHeaders(); // "200 OK" first, the work after
+    finish = () => response.end('<CompleteMultipartUploadResult/>');
+  });
+  const slow = await fetch(`${url}/b/slow?uploadId=1`, { method: 'POST' });
+  await fetch(`${url}/b/quick`);
+  finish();
+  await slow.text();
+  await saved(entries, 2);
+  const [quick, late] = entries;
+  assert.ok(late.begin < quick.begin && quick.end < late.end);
+});
+
+test('traffic it cannot read still gets through, and is reported', async () => {
+  const echo = net.createServer((socket) => socket.pipe(socket));
+  const entries = [];
+  const port = await listen(createProxy({ host: '127.0.0.1', port: await listen(echo) }, (entry) => entries.push(entry)));
+  const socket = net.connect(port, '127.0.0.1');
+  socket.end('\u0016\u0003 this is not HTTP\n and neither is this\n');
+  let answer = '';
+  for await (const chunk of socket) answer += chunk;
+  assert.equal(answer, '\u0016\u0003 this is not HTTP\n and neither is this\n');
+  await saved(entries);
+  assert.ok(entries[0].unreadable);
+});
+
+test('a message split at every possible place reads the same', () => {
+  const heads = [];
+  const text = Buffer.from('\r\nPUT /\u65e5 HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n0\r\n\r\nGET /2 HTTP/1.1\r\n\r\n');
+  for (let cut = 0; cut <= text.length; cut++) {
+    const lines = [];
+    let body = '';
+    let ends = 0;
+    const reader = new MessageReader(/HTTP/, (head) => (lines.push(...head), head.length > 1 ? 'chunked' : 0), (part) => (body += part), () => (ends += 1));
+    reader.read(text.subarray(0, cut));
+    reader.read(text.subarray(cut));
+    heads.push(JSON.stringify([lines, body, ends]));
+  }
+  assert.deepEqual([...new Set(heads)], [JSON.stringify([['PUT /\u65e5 HTTP/1.1', 'Transfer-Encoding: chunked', 'GET /2 HTTP/1.1'], '0123456789', 2])]);
+});
+
+test('HTTPS is noticed, not silently missed', async () => {
+  const server = net.createServer((socket) => socket.once('data', () => socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')));
+  const entries = [];
+  const port = await listen(createProxy({ host: '127.0.0.1', port: await listen(server) }, (entry) => entries.push(entry)));
+  await assert.rejects(fetch(`https://127.0.0.1:${port}/b/a`));
+  await saved(entries);
+  assert.ok(entries[0].unreadable);
 });

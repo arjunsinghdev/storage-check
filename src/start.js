@@ -1,72 +1,111 @@
-// Runs at the start: starts the server, waits until it can save a file, then puts the recorder in front.
+// Runs at the start: gets a storage server ready, then puts the recorder in front of it.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { containerLogs, docker } from './docker.js';
-import { annotate, input, logGroup, saveState, setOutput, setVariable } from './github.js';
+import { annotate, logGroup, saveState, setOutput, setVariable } from './github.js';
 import { readInputs } from './inputs.js';
 import { send } from './sign.js';
 
 const START_LIMIT = 90_000;
+let container;
 
-async function start({ name, server, image, container, keys, buckets, port }) {
+try {
+  await start(readInputs());
+} catch (error) {
+  annotate('error', 'Storage check could not start', error.message);
+  if (container) logGroup('Last lines from the server', await containerLogs(container, 50).catch(() => 'The server was not started.'));
+  process.exitCode = 1;
+}
+
+async function start(choice) {
   const folder = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), 'storage-check-'));
-  // Saved first, so that finish.js can clean up even if something below fails.
-  for (const [key, value] of Object.entries({ name, container, image, folder })) saveState(key, value);
+  const { title, server, keys, buckets, port } = choice;
+  saveState('folder', folder);
+  saveState('title', title);
+  saveState('tested', choice.image ?? '');
+  saveState('conditions', server?.conditions ?? '');
 
-  console.log(`Starting ${server.title} from ${image}`);
-  await retry('download the image', () => docker('pull', '--quiet', image), 3);
-  await docker(
-    'run', '--detach', '--name', container, '--publish', `127.0.0.1::${server.port}`,
-    ...server.options({ ...keys, folder }), image, ...(server.command ?? []),
-  );
-  const serverPort = (await docker('port', container, String(server.port))).match(/:(\d+)$/m)[1];
-
-  const deadline = Date.now() + START_LIMIT;
-  if (server.setUp) await untilItWorks(container, deadline, () => server.setUp(container, keys));
-  await untilItWorks(container, deadline, () => makeBuckets(`http://127.0.0.1:${serverPort}`, keys, buckets));
-  await startRecorder(port, serverPort, folder);
+  const target = choice.target ?? (await startServer(choice, folder));
+  if (choice.target) await untilItWorks(() => fetch(`http://${title}/`), 30_000);
+  await startRecorder(port, target, folder);
 
   const endpoint = `http://127.0.0.1:${port}`;
-  const values = { endpoint, 'access-key': keys.accessKey, 'secret-key': keys.secretKey, region: keys.region };
-  for (const [name, value] of Object.entries(values)) setOutput(name, value);
-  if (input('set-env') !== 'false') {
-    setVariable('AWS_ENDPOINT_URL', endpoint);
+  setOutput('endpoint', endpoint);
+  if (choice.setEnv) setVariable('AWS_ENDPOINT_URL', endpoint);
+  if (keys) {
+    setOutput('access-key', keys.accessKey);
+    setOutput('secret-key', keys.secretKey);
+    setOutput('region', keys.region);
+  }
+  if (keys && choice.setEnv) {
     setVariable('AWS_ACCESS_KEY_ID', keys.accessKey);
     setVariable('AWS_SECRET_ACCESS_KEY', keys.secretKey);
     setVariable('AWS_REGION', keys.region);
     setVariable('AWS_DEFAULT_REGION', keys.region);
+    // A token from an earlier step belongs to other keys, and servers refuse the mix.
+    if (process.env.AWS_SESSION_TOKEN) setVariable('AWS_SESSION_TOKEN', '');
   }
-  console.log(`${server.title} is ready at ${endpoint}${buckets.length ? ` with bucket ${buckets.join(', ')}` : ''}`);
+  console.log(`${title} is ready at ${endpoint}${buckets?.length ? ` with bucket ${buckets.join(', ')}` : ''}`);
+}
+
+async function startServer({ title, server, image, keys, buckets, ...choice }, folder) {
+  container = choice.container;
+  saveState('container', container); // first, so that finish.js can clean up even if something below fails
+  console.log(`Starting ${title} from ${image}`);
+  const present = await docker('image', 'inspect', image).then(() => true, () => false);
+  if (!present) await download(image);
+  await docker(
+    'run', '--detach', '--name', container, '--publish', `127.0.0.1::${server.port}`,
+    ...server.options({ ...keys, folder }), image, ...(server.command ?? []),
+  );
+  const port = Number((await docker('port', container, String(server.port))).match(/:(\d+)$/m)[1]);
+  if (server.setUp) await untilItWorks(() => server.setUp(container, keys), START_LIMIT);
+  await untilItWorks(() => makeBuckets(`http://127.0.0.1:${port}`, keys, buckets), START_LIMIT);
+  return { host: '127.0.0.1', port };
+}
+
+async function download(image) {
+  for (let left = 2; ; left--) {
+    try {
+      return await docker('pull', '--quiet', image);
+    } catch (error) {
+      if (!left) throw error;
+      console.log(`Couldn't download the image, trying again in 5 seconds: ${error.message}`);
+      await wait(5000);
+    }
+  }
 }
 
 // A server can answer before it is able to save anything, so "ready" means a file was saved.
 async function makeBuckets(server, keys, buckets) {
-  const expect = (what, { status, text }, ...good) => {
+  const ask = async (what, good, method, path, body) => {
+    const { status, text } = await send(method, `${server}${path}`, keys, body);
     if (!good.includes(status)) throw new Error(`${what} answered ${status} ${text.slice(0, 300)}`);
   };
-  expect('Listing buckets', await send('GET', `${server}/`, keys), 200);
-  for (const bucket of buckets) {
-    expect(`Creating bucket ${bucket}`, await send('PUT', `${server}/${bucket}`, keys), 200, 409);
-    expect('Saving a file', await send('PUT', `${server}/${bucket}/storage-check-ready`, keys, 'ready'), 200);
-    expect('Deleting a file', await send('DELETE', `${server}/${bucket}/storage-check-ready`, keys), 200, 204);
+  const spare = 'storage-check-ready';
+  for (const bucket of buckets.length ? buckets : [spare]) {
+    await ask(`Creating bucket ${bucket}`, [200, 409], 'PUT', `/${bucket}`);
+    await ask('Saving a file', [200], 'PUT', `/${bucket}/storage-check-ready`, 'ready');
+    await ask('Deleting a file', [200, 204], 'DELETE', `/${bucket}/storage-check-ready`);
   }
+  if (!buckets.length) await ask('Deleting a bucket', [200, 204, 404], 'DELETE', `/${spare}`);
 }
 
-function startRecorder(port, serverPort, folder) {
-  const script = join(import.meta.dirname, 'recorder.js');
+function startRecorder(port, target, folder) {
   const errors = openSync(join(folder, 'recorder-errors.txt'), 'a');
-  const recorder = spawn(process.execPath, [script, port, serverPort, join(folder, 'requests.jsonl')].map(String), {
+  const script = join(import.meta.dirname, 'recorder.js');
+  const recorder = spawn(process.execPath, [script, String(port), target.host, String(target.port), join(folder, 'requests.jsonl')], {
     detached: true, stdio: ['ignore', 'ignore', errors, 'ipc'],
   });
-  saveState('recorder', recorder.pid);
   return new Promise((resolve, reject) => {
     recorder.once('exit', () => reject(new Error('The recorder stopped before it was ready.')));
     recorder.once('message', ({ error }) => {
       if (error === 'EADDRINUSE') return reject(new Error(`Port ${port} is already in use. Choose another with the port input.`));
       if (error) return reject(new Error(`The recorder could not start: ${error}`));
+      saveState('recorder', recorder.pid);
       // Let this step end while the recorder keeps running.
       recorder.disconnect();
       recorder.unref();
@@ -75,37 +114,15 @@ function startRecorder(port, serverPort, folder) {
   });
 }
 
-async function untilItWorks(container, deadline, action) {
+async function untilItWorks(action, limit) {
+  const deadline = Date.now() + limit;
   for (;;) {
     try {
       return await action();
     } catch (error) {
-      if ((await docker('inspect', '--format', '{{.State.Running}}', container)) !== 'true') throw new Error('The server stopped while starting.');
-      if (Date.now() > deadline) throw new Error(`The server wasn't ready in time. Last problem: ${error.message}`);
+      if (container && (await docker('inspect', '--format', '{{.State.Running}}', container)) !== 'true') throw new Error('The server stopped while starting.');
+      if (Date.now() > deadline) throw new Error(`The server wasn't ready in time. Last problem: ${error.cause?.message || error.message}`);
       await wait(500);
     }
   }
-}
-
-async function retry(what, action, times) {
-  for (let left = times - 1; ; left--) {
-    try {
-      return await action();
-    } catch (error) {
-      if (!left) throw error;
-      console.log(`Couldn't ${what}, trying again in 5 seconds: ${error.message}`);
-      await wait(5000);
-    }
-  }
-}
-
-let container;
-try {
-  const choice = readInputs();
-  container = choice.container;
-  await start(choice);
-} catch (error) {
-  annotate('error', 'Storage check could not start', error.message);
-  if (container) logGroup('Last lines from the server', await containerLogs(container, 50).catch(() => 'The server was not started.'));
-  process.exitCode = 1;
 }

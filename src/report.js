@@ -8,24 +8,28 @@ const MAX_ROWS = 40;
 const ORDINARY = { 304: 'not changed', 404: 'not found', 412: 'condition not met', 416: 'past the end of the file' };
 
 const HINTS = [
-  { when: ({ status, code }) => status === 501 || status === 405 || code === 'NotImplemented', text: "The server doesn't have this feature." },
+  { when: ({ status, code }) => status === 501 || code === 'NotImplemented', text: "The server doesn't have this feature." },
   { when: ({ status }) => status === 403, text: 'Usually a set-up problem: other keys or another region than the ones from this action. Fine if a test sends wrong keys on purpose.' },
   { when: ({ code }) => code === 'NoSuchBucket', text: 'Add the bucket to the `buckets` input, or create it in your tests.' },
   { when: ({ code }) => code === 'ClientLeft', text: 'Your test closed the connection before the answer came.' },
-  { when: ({ status }) => status === 0, text: 'The server cut the connection without an answer. Its log is at the end of this job.' },
+  { when: ({ code }) => code === 'ServerClosed', text: 'The server closed the connection before it had answered in full. Its log may say why.' },
 ];
 
-export function makeReport({ title, image, conditions = '', entries }) {
-  const ignored = findIgnoredConditions(entries);
+export function makeReport({ title, tested = '', conditions = '', entries: all }) {
+  const entries = all.filter((entry) => !entry.unreadable);
+  const unreadable = all.length - entries.length;
+  // A missing request could be the delete that explains everything, so then nothing is judged.
+  const ignored = unreadable ? [] : findIgnoredConditions(entries);
   const refused = groupRefusals(entries);
   const lines = [`# Storage check: ${title}`, ''];
-  if (!entries.length) {
+  if (!all.length) {
     lines.push('**Your tests sent nothing to this server, so nothing was checked.**', '',
       'They probably use another address, or were skipped. Point them at the `endpoint` output of this action.');
     return { markdown: finish(lines), ignored, requests: 0 };
   }
 
-  lines.push(`${count(entries.length, 'request')} to \`${image}\`.`, '');
+  lines.push(`${count(entries.length, 'request')}${tested && ` to \`${tested}\``}.`, '');
+  if (unreadable) lines.push(`**${count(unreadable, 'connection')} couldn't be read, so this report is not complete and ignored conditions weren't checked.** Only plain HTTP/1.1 is understood.`, '');
   if (ignored.length) lines.push('## Ignored without an error', '', "The server said yes to these, but didn't do what was asked. Your tests may still have passed.", '', ...explainIgnored(ignored, conditions), '');
   if (refused.rows.length) {
     lines.push('## Refused', '', '| Operation | Times | Answer | What the server said | What it means |', '|---|---|---|---|---|');
@@ -35,10 +39,10 @@ export function makeReport({ title, image, conditions = '', entries }) {
     if (refused.rows.length > MAX_ROWS) lines.push('', `${refused.rows.length - MAX_ROWS} more kinds aren't shown.`);
     lines.push('');
   }
-  if (!ignored.length && !refused.rows.length) lines.push('The server refused nothing, and no ignored condition was found.', '');
-  if (refused.ordinary) lines.push(`${count(refused.ordinary, 'request')} got an everyday "no": ${Object.entries(ORDINARY).map(([status, text]) => `${text} (${status})`).join(', ')}.`, '');
+  if (!ignored.length && !refused.rows.length && !unreadable) lines.push('The server refused nothing, and no ignored condition was found.', '');
+  if (refused.everyday.length) lines.push(`Everyday answers that are not listed above: ${refused.everyday.map(([status, times]) => `${ORDINARY[status]} (${status}) ${count(times, 'time')}`).join(', ')}.`, '');
   lines.push(...whatWasUsed(entries));
-  return { markdown: finish(lines), ignored, requests: entries.length };
+  return { markdown: finish(lines), ignored, requests: all.length };
 }
 
 function explainIgnored(ignored, conditions) {
@@ -58,12 +62,12 @@ function explainIgnored(ignored, conditions) {
 
 function groupRefusals(entries) {
   const rows = new Map();
-  let ordinary = 0;
+  const everyday = [];
   for (const entry of entries) {
     const { status, code = '', message = '' } = entry;
     if (status >= 200 && status < 400 && status !== 304 && !code) continue;
     if (status in ORDINARY && code !== 'NoSuchBucket') {
-      ordinary += 1;
+      everyday.push(status);
       continue;
     }
     const name = operation(entry);
@@ -71,7 +75,7 @@ function groupRefusals(entries) {
     if (!rows.has(id)) rows.set(id, { name, status, code, message, times: 0 });
     rows.get(id).times += 1;
   }
-  return { rows: [...rows.values()].sort((a, b) => b.times - a.times), ordinary };
+  return { rows: [...rows.values()].sort((a, b) => b.times - a.times), everyday: tally(everyday) };
 }
 
 function whatWasUsed(entries) {

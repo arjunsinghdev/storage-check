@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { makeReport } from '../src/report.js';
 
-const server = { title: 'Garage', image: 'dxflrs/garage:v2.6.0', conditions: 'KNOWN LIMIT' };
+const server = { title: 'Garage', tested: 'dxflrs/garage:v2.6.0', conditions: 'KNOWN LIMIT' };
 const entry = (method, status, extra = {}) => ({ method, host: '127.0.0.1:9000', path: '/b/a', query: [], options: [], begin: 1, end: 2, status, ...extra });
 
 test('says so when the tests never reached the server', () => {
@@ -24,7 +24,7 @@ test('groups refusals and leaves everyday answers out', () => {
   const refusal = entry('PUT', 501, { query: ['tagging'], code: 'NotImplemented', message: 'no tags' });
   const { markdown } = makeReport({ ...server, entries: [refusal, refusal, entry('GET', 404), entry('PUT', 412), entry('GET', 304), entry('GET', 416), entry('GET', 200)] });
   assert.match(markdown, /\| PutObjectTagging \| 2 \| 501 NotImplemented \| no tags \| The server doesn't have this feature\. \|/);
-  assert.match(markdown, /4 requests got an everyday "no"/);
+  assert.match(markdown, /not found \(404\) 1 time, condition not met \(412\) 1 time/);
   assert.equal(markdown.match(/^\| (?!Operation)/gm).length, 1);
 });
 
@@ -43,4 +43,16 @@ test('names and messages from outside cannot change the page', () => {
   const nasty = 'x|</code><img src=x>\n# big `y` [link](http://e) @someone';
   const { markdown } = makeReport({ ...server, entries: [entry('PUT', 400, { code: nasty, message: nasty }), entry('PUT', 200, { path: `/b/${encodeURIComponent(nasty)}` }), entry('PUT', 200, { path: `/b/${encodeURIComponent(nasty)}`, begin: 3, end: 4, 'if-none-match': '*' })] });
   assert.ok(!markdown.includes('<img') && !markdown.includes('\n# big') && !markdown.includes('[link]') && !markdown.includes('@someone'));
+});
+
+test('does not accuse anyone when part of the traffic was unreadable', () => {
+  const lock = [entry('PUT', 200), entry('PUT', 200, { begin: 3, end: 4, 'if-none-match': '*' })];
+  const { markdown, ignored } = makeReport({ ...server, entries: [...lock, { unreadable: 'Not an HTTP/1.1 request' }] });
+  assert.deepEqual(ignored, []);
+  assert.match(markdown, /1 connection couldn't be read/);
+});
+
+test('reading a delete marker is not a missing feature', () => {
+  const { markdown } = makeReport({ ...server, entries: [entry('GET', 405, { code: 'MethodNotAllowed' })] });
+  assert.ok(!markdown.includes("doesn't have this feature"));
 });
