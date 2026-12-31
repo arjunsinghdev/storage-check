@@ -18,7 +18,14 @@ export function createProxy(server, record) {
 
   // No time limits: a slow upload is the test's business, not ours.
   const options = { keepAliveTimeout: 0, headersTimeout: 0, requestTimeout: 0, maxHeaderSize: 65536 };
-  return http.createServer(options, (request, response) => {
+  const recorder = http.createServer(options);
+  recorder.on('request', (request, response) => pass(request, response));
+  // Some programs ask "may I send the file?" first (Expect: 100-continue). The server has to answer
+  // that, not us, because it may refuse and save the program a long upload.
+  recorder.on('checkContinue', (request, response) => pass(request, response, true));
+  return recorder;
+
+  function pass(request, response, asksFirst = false) {
     const entry = describe(request);
     entry.begin = ++clock;
     let saved = false;
@@ -35,6 +42,13 @@ export function createProxy(server, record) {
 
     const forward = http.request({ ...server, agent, method: request.method, path: request.url, headers });
 
+    let allowed = !asksFirst;
+    forward.on('continue', () => {
+      allowed = true;
+      if (asksFirst) response.writeContinue();
+    });
+    if (asksFirst) forward.flushHeaders();
+
     forward.on('response', (answer) => {
       entry.end = ++clock;
       entry.status = answer.statusCode;
@@ -50,10 +64,18 @@ export function createProxy(server, record) {
         Object.assign(entry, readAnswer(body));
         // The server stopped halfway, so the test must see a broken answer too.
         if (!answer.complete) response.destroy();
+        // The server answered before it had the whole file, so it won't read the rest. Some programs
+        // only look at the answer after sending everything, so take the rest and throw it away.
+        if (!forward.writableFinished) {
+          request.unpipe(forward);
+          request.resume();
+          forward.destroy();
+        }
         save();
       });
 
       response.sendDate = false; // the server's own Date header is passed on
+      if (!allowed) response.shouldKeepAlive = false; // it may or may not send its file now, so start fresh
       response.writeHead(answer.statusCode, answer.statusMessage, withoutConnectionHeaders(answer.rawHeaders));
       answer.pipe(response);
     });
@@ -76,7 +98,7 @@ export function createProxy(server, record) {
     });
     request.on('error', () => {}); // followed by 'close' above
     request.pipe(forward);
-  });
+  }
 }
 
 function describe(request) {

@@ -155,3 +155,49 @@ test('an early refusal reaches the test while it is still uploading', async () =
   const answer = await fetch(`${url}/b/a`, { method: 'PUT', body: randomBytes(5 * 1024 * 1024) });
   assert.equal(answer.status, 412);
 });
+
+// Some programs send the whole file before they look at the answer. A server that refuses early
+// stops reading, so the recorder has to take the rest of the file or both sides wait forever.
+test('an early refusal does not hang a program that uploads first and reads later', { timeout: 10_000 }, async () => {
+  const { port, entries } = await setUp((request, response) => {
+    response.writeHead(412);
+    response.end('no');
+  });
+  const file = randomBytes(20 * 1024 * 1024);
+  const socket = net.connect(port, '127.0.0.1');
+  socket.pause();
+  socket.write(`PUT /b/a HTTP/1.1\r\nHost: x\r\nContent-Length: ${file.length}\r\n\r\n`);
+  await new Promise((done) => socket.write(file, done));
+  socket.write('GET /b/next HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+  let answers = '';
+  for await (const chunk of socket) answers += chunk;
+  assert.equal(answers.match(/HTTP\/1.1 412/g).length, 2); // the connection still works for the next request
+  await saved(entries, 2);
+});
+
+test('a program that asks before uploading gets the answer of the server, not ours', { timeout: 10_000 }, async () => {
+  const server = http.createServer((request, response) => request.resume().on('end', () => response.end('saved')));
+  server.on('checkContinue', (request, response) => {
+    if (request.url === '/b/refused') return response.writeHead(412).end();
+    response.writeContinue();
+    server.emit('request', request, response);
+  });
+  const entries = [];
+  const port = await listen(createProxy({ host: '127.0.0.1', port: await listen(server) }, (entry) => entries.push(entry)));
+  const upload = async (path) => {
+    let asked = false;
+    const request = http.request({ port, path, method: 'PUT', headers: { Expect: '100-continue', 'Content-Length': 5 } });
+    request.on('continue', () => {
+      asked = true;
+      request.end('hello');
+    });
+    request.flushHeaders();
+    const [response] = await once(request, 'response');
+    response.resume();
+    request.destroy();
+    return [response.statusCode, asked];
+  };
+  assert.deepEqual(await upload('/b/new'), [200, true]);
+  assert.deepEqual(await upload('/b/refused'), [412, false]);
+  await saved(entries, 2);
+});
