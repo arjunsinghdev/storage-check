@@ -1,0 +1,97 @@
+name: Real projects
+# Runs the storage tests of real open-source projects, unchanged, on each server.
+# Run it again after changing the recorder, because these send traffic our own tests don't.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/real-projects.yml']
+permissions:
+  contents: read
+jobs:
+  # https://github.com/avalon-initiative/pyn
+  pyn-build:
+    name: Build the Pyn tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: avalon-initiative/pyn
+          ref: main
+          persist-credentials: false
+      - name: Build its storage tests once
+        run: |
+          git log -1 --format='pyn %H %cd'
+          cargo test -p pyn-s3 --features real-endpoint --test it --no-run --message-format=json > build.json
+          jq -r 'select(.executable != null and .target.name == "it") | .executable' build.json | tail -1 | xargs -I{} cp {} pyn-s3-tests
+      - uses: actions/upload-artifact@v5
+        with:
+          name: pyn-s3-tests
+          path: pyn-s3-tests
+          retention-days: 1
+  pyn:
+    name: Pyn on ${{ matrix.server }}
+    needs: pyn-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [garage, seaweedfs, rustfs, versitygw, minio]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: pyn-s3-tests
+      - uses: ./
+        id: storage
+        with:
+          server: ${{ matrix.server }}
+          buckets: pyn
+      - run: |
+          chmod +x pyn-s3-tests
+          ./pyn-s3-tests --ignored real_endpoint::
+        env:
+          PYN_S3_TEST_ENDPOINT: ${{ steps.storage.outputs.endpoint }}
+          PYN_S3_TEST_BUCKET: pyn
+          PYN_S3_TEST_ACCESS_KEY_ID: ${{ steps.storage.outputs.access-key }}
+          PYN_S3_TEST_SECRET_ACCESS_KEY: ${{ steps.storage.outputs.secret-key }}
+          PYN_S3_TEST_REGION: ${{ steps.storage.outputs.region }}
+          PYN_S3_TEST_PATH_STYLE: 'true'
+  # Litestream's lock, https://litestream.io/guides/s3-advanced/. The copy holding it crashes while two others wait.
+  # Only one may take over. On Garage both do, and this run should say why.
+  litestream-lock:
+    name: Litestream's lock on ${{ matrix.server }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [garage, seaweedfs]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: GOBIN="$PWD" go install github.com/benbjohnson/litestream/cmd/s3lease@v0.5.21
+      - uses: ./
+        with:
+          server: ${{ matrix.server }}
+          buckets: lock
+      - run: |
+          url="s3://lock/db?endpoint=$AWS_ENDPOINT_URL&region=$AWS_REGION&force-path-style=true"
+          ./s3lease -url "$url" -owner holder sh -c 'echo "holder has the lock"; sleep 2' &
+          holder=$!
+          sleep 1.5
+          for name in standby-1 standby-2; do
+            { code=0; ./s3lease -url "$url" -acquire-timeout 45s -owner $name sh -c "echo \"$name has the lock\"; sleep 20" || code=$?
+              echo "$name ended with exit code $code"; } &
+          done
+          sleep 0.2
+          kill -9 $holder
+          wait
