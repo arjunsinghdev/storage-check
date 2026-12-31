@@ -328,3 +328,76 @@ test('HTTPS is noticed, not silently missed', async () => {
   await saved(entries);
   assert.ok(entries[0].unreadable);
 });
+
+// Findings from the first review of the published version.
+const pretend = async (onConnection) => {
+  const entries = [];
+  const server = net.createServer((socket) => onConnection(socket.on('error', () => {})));
+  const port = await listen(createProxy({ host: '127.0.0.1', port: await listen(server) }, (entry) => entries.push(entry)));
+  return { port, entries };
+};
+const answer = (status, extra = '') => `HTTP/1.1 ${status} X\r\nContent-Length: 0\r\n${extra}\r\n`;
+
+test('sees the next request when a refused file was never sent', async () => {
+  for (const length of ['Content-Length: 5000', 'Transfer-Encoding: chunked']) {
+    const { port, entries } = await pretend((socket) => socket.on('data', (text) => socket.write(answer(String(text).startsWith('PUT') ? 404 : 204))));
+    const socket = net.connect(port, '127.0.0.1');
+    socket.write(`PUT /missing/f HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n${length}\r\n\r\n`);
+    await once(socket, 'data');
+    socket.write('DELETE /b/lock HTTP/1.1\r\nHost: x\r\n\r\n');
+    await once(socket, 'data');
+    await saved(entries, 2);
+    assert.deepEqual(entries.map((entry) => [entry.method, entry.status]), [['PUT', 404], ['DELETE', 204]]);
+  }
+});
+
+test('a refused file that is sent anyway is not read as a request', async () => {
+  const { port, entries } = await pretend((socket) => socket.once('data', () => socket.write(answer(404))));
+  const socket = net.connect(port, '127.0.0.1');
+  socket.write('PUT /b/f HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 26\r\n\r\n');
+  await once(socket, 'data');
+  socket.write('hello GET /b/x HTTP/1.1\r\n\r');
+  socket.end('GET /b/next HTTP/1.1\r\nHost: x\r\n\r\n');
+  await saved(entries, 2);
+  assert.deepEqual(entries.map((entry) => entry.path), ['/b/f', '/b/next']);
+});
+
+test('says who closed the connection', async () => {
+  for (const reply of ['', 'HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhalf']) {
+    const { port, entries } = await pretend((socket) => socket.once('data', () => socket.end(reply)));
+    await assert.rejects(fetch(`http://127.0.0.1:${port}/b/a`).then((response) => response.text()));
+    await saved(entries);
+    assert.equal(entries[0].code, 'ServerClosed');
+  }
+});
+
+test('a cut answer without a length does not look complete', async () => {
+  const cut = (how) => pretend((socket) => socket.once('data', () => socket.write('HTTP/1.0 200 OK\r\n\r\nhalf of the file', () => setTimeout(() => socket[how](), 50))));
+  const read = ({ port }) => new Promise((done) => {
+    const get = http.get({ host: '127.0.0.1', port, path: '/b/a' }, (response) => response.resume().on('end', () => done('complete')).on('error', () => done('cut')));
+    get.on('error', () => done('cut'));
+  });
+  assert.equal(await read(await cut('resetAndDestroy')), 'cut');
+  assert.equal(await read(await cut('end')), 'complete');
+});
+
+test('an answer nobody asked for is left out', async () => {
+  const { port, entries } = await pretend((socket) => socket.once('data', () => socket.write(`${answer(200)}HTTP/1.1 408 Too slow\r\nConnection: close\r\n\r\n`)));
+  const socket = net.connect(port, '127.0.0.1');
+  socket.write('GET /b/a HTTP/1.1\r\nHost: x\r\n\r\n');
+  await once(socket, 'data');
+  await new Promise((done) => setTimeout(done, 50));
+  socket.end('DELETE /b/lock HTTP/1.1\r\nHost: x\r\n\r\n');
+  await saved(entries, 1);
+  socket.destroy();
+  await saved(entries, 2);
+  assert.deepEqual(entries.map((entry) => [entry.method, entry.status]), [['GET', 200], ['DELETE', 0]]);
+});
+
+test('a request that breaks off in its headers changed nothing', async () => {
+  const { port, entries } = await setUp((request, response) => response.end());
+  net.connect(port, '127.0.0.1').end('PUT /b/a HTTP/1.1\r\nHost: x\r\nX-Half: ');
+  await fetch(`http://127.0.0.1:${port}/b/a`);
+  await saved(entries);
+  assert.equal(entries[0].method, 'GET');
+});

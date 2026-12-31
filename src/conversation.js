@@ -14,6 +14,7 @@ export class Conversation {
   #answers;
   #broken = false; // the bytes made no sense, so we stopped reading
   #over; // why no more answers will come
+  #asksFirst; // a request that waits for "100 Continue" before it sends its file
 
   constructor(tick, record) {
     this.#tick = tick;
@@ -42,6 +43,11 @@ export class Conversation {
     this.#read(this.#answers, bytes);
   }
 
+  // True while only the end of the connection can tell that the answer is complete.
+  get endsWithConnection() {
+    return !this.#broken && this.#answers.untilClose;
+  }
+
   serverEnded() {
     if (!this.#broken) this.#answers.close();
   }
@@ -51,7 +57,7 @@ export class Conversation {
     if (this.#over || this.#broken) return;
     this.#over = reason;
     for (const entry of this.#waiting) this.#recordUnanswered(entry);
-    if (this.#requests.insideHead) this.#record({ unreadable: 'A request never finished' }); // HTTPS ends up here
+    if (this.#requests.insideFirstLine) this.#record({ unreadable: 'Not a request' }); // HTTPS ends up here
   }
 
   #recordUnanswered(entry) {
@@ -76,6 +82,7 @@ export class Conversation {
     const entry = { ...describe(method, address, headers), begin: this.#tick() };
     if (this.#over) this.#recordUnanswered(entry);
     else this.#waiting.push(entry);
+    this.#asksFirst = /100-continue/i.test(headers.expect) ? entry : undefined;
     return bodyLength(headers) ?? 0;
   }
 
@@ -83,10 +90,14 @@ export class Conversation {
     const status = Number(lines[0].slice(9, 12)); // HTTP/1.1 200 OK
     const headers = readHeaders(lines);
     // 100 Continue means "go on, send the file". The real answer comes later.
-    if (status < 200) return { early: true, length: 0 };
+    if (status < 200) {
+      this.#asksFirst = undefined;
+      return { early: true, length: 0 };
+    }
 
     // A server can also say something without being asked, such as "you waited too long".
     const entry = this.#waiting[0] ?? {};
+    if (entry === this.#asksFirst) this.#requests.bodyMayBeMissing(); // refused, so the file may not be sent at all
     entry.status = status;
     if (headers.etag) entry.etag = headers.etag;
     const empty = entry.method === 'HEAD' || status === 204 || status === 304;
@@ -94,7 +105,7 @@ export class Conversation {
   }
 
   #finishAnswer({ early, entry, body }) {
-    if (early || !this.#waiting.length) return;
+    if (early || this.#waiting[0] !== entry) return;
     // Only now is it certain that the server is done: some send "200 OK" first and do the work after.
     entry.end = this.#tick();
     Object.assign(entry, readBody(Buffer.concat(body).toString()));
@@ -129,7 +140,7 @@ function describe(method, address, headers) {
     if (!/^x-amz-/i.test(name)) entry.query.push(name);
   }
   for (const name of Object.keys(headers)) {
-    if (name.startsWith('x-amz-') || name === 'range') entry.options.push(name);
+    if (name.startsWith('x-amz-') || name === 'range' || name === 'x-minio-force-delete') entry.options.push(name);
   }
   for (const name of ['if-match', 'if-none-match']) {
     if (headers[name]) entry[name] = headers[name];
@@ -149,4 +160,4 @@ function readBody(body) {
   return tag('ETag') ? { etag: tag('ETag') } : {};
 }
 
-const plainText = (xml) => xml?.replaceAll(/&(?:quot|#34);/g, '"').replaceAll('&apos;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+const plainText = (xml) => xml?.replaceAll(/&(?:quot|#34|#x22);/gi, '"').replaceAll('&apos;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');

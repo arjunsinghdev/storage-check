@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { containerLogs, docker } from './docker.js';
-import { annotate, logGroup, saveState, setOutput, setVariable } from './github.js';
+import { annotate, hideInLogs, log, logGroup, saveState, setOutput, setVariable } from './github.js';
 import { readInputs } from './inputs.js';
 import { send } from './sign.js';
 
@@ -29,13 +29,15 @@ async function start(choice) {
   saveState('conditions', server?.conditions ?? '');
 
   const target = choice.target ?? (await startServer(choice, folder));
-  if (choice.target) await untilItWorks(() => fetch(`http://${title}/`), 30_000);
+  if (choice.target) await untilItWorks(() => fetch(`http://${target.host.includes(':') ? `[${target.host}]` : target.host}:${target.port}/`), 30_000);
   await startRecorder(port, target, folder);
 
   const endpoint = `http://127.0.0.1:${port}`;
   setOutput('endpoint', endpoint);
   if (choice.setEnv) setVariable('AWS_ENDPOINT_URL', endpoint);
   if (keys) {
+    // Hiding a key you chose, such as "test", would hide that word everywhere in your logs.
+    if (choice.madeSecret) hideInLogs(keys.secretKey);
     setOutput('access-key', keys.accessKey);
     setOutput('secret-key', keys.secretKey);
     setOutput('region', keys.region);
@@ -73,7 +75,7 @@ async function download(image) {
       return await docker('pull', '--quiet', image);
     } catch (error) {
       if (!left) throw error;
-      console.log(`Couldn't download the image, trying again in 5 seconds: ${error.message}`);
+      log(`Couldn't download the image, trying again in 5 seconds: ${error.message}`);
       await wait(5000);
     }
   }

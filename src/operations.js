@@ -1,4 +1,5 @@
 // Works out which S3 operation a recorded request was, and which file it touched.
+// An operation we don't know gets a name with a space in it, such as "POST object".
 
 // The part of the address after "?" that turns a plain request into a different operation.
 const BUCKET_SETTINGS = {
@@ -20,6 +21,14 @@ export function locate({ host, path }) {
   return { bucket: decode(bucket), key: decode(key) };
 }
 
+// "x.example.com/a/b" can be file a/b in bucket x, or file b in bucket a. Only the server knows which.
+// So requests to such a host are only compared with others to the same host. Plain addresses all count as one.
+export function place({ host }) {
+  const name = host.replace(/:\d+$/, '').toLowerCase();
+  const plain = !name.includes('.') || name.startsWith('[') || /^[\d.]+$/.test(name);
+  return plain ? '' : name;
+}
+
 function decode(text) {
   try {
     return decodeURIComponent(text);
@@ -38,6 +47,7 @@ export function operation(entry) {
   const settings = key ? FILE_SETTINGS : BUCKET_SETTINGS;
   const setting = query.find((name) => Object.hasOwn(settings, name));
   if (setting && VERBS[method]) return `${VERBS[method]}${key ? 'Object' : 'Bucket'}${settings[setting]}`;
+  if (key && query.some((name) => Object.hasOwn(BUCKET_SETTINGS, name))) return `${method} object`; // the host wasn't a bucket after all
 
   if (!key) {
     if (method === 'GET') {
@@ -46,6 +56,8 @@ export function operation(entry) {
       return has('list-type') ? 'ListObjectsV2' : 'ListObjects';
     }
     if (method === 'POST') return has('delete') ? 'DeleteObjects' : 'PostObject';
+    // Only files have an ETag, so here the bucket is in the host: "bucket.example.com/file".
+    if (method === 'PUT' && (entry.etag || entry['if-match'] || entry['if-none-match'])) return copies ? 'CopyObject' : 'PutObject';
     return { PUT: 'CreateBucket', HEAD: 'HeadBucket', DELETE: 'DeleteBucket' }[method] ?? `${method} bucket`;
   }
   if (method === 'PUT') {

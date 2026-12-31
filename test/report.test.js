@@ -5,6 +5,12 @@ import { makeReport } from '../src/report.js';
 const server = { title: 'Garage', tested: 'dxflrs/garage:v2.6.0', conditions: 'KNOWN LIMIT' };
 const entry = (method, status, extra = {}) => ({ method, host: '127.0.0.1:9000', path: '/b/a', query: [], options: [], begin: 1, end: 2, status, ...extra });
 
+test('gives advice that fits a server the job runs itself', () => {
+  const entries = [entry('GET', 404, { code: 'NoSuchBucket' })];
+  assert.match(makeReport({ title: 'localhost:9000', entries }).markdown, /Create the bucket in your job/);
+  assert.match(makeReport({ ...server, entries }).markdown, /`buckets` input/);
+});
+
 test('says so when the tests never reached the server', () => {
   const { markdown, requests } = makeReport({ ...server, entries: [] });
   assert.equal(requests, 0);
@@ -47,8 +53,8 @@ test('names and messages from outside cannot change the page', () => {
 
 test('does not accuse anyone when part of the traffic was unreadable', () => {
   const lock = [entry('PUT', 200), entry('PUT', 200, { begin: 3, end: 4, 'if-none-match': '*' })];
-  const { markdown, ignored } = makeReport({ ...server, entries: [...lock, { unreadable: 'Not an HTTP/1.1 request' }] });
-  assert.deepEqual(ignored, []);
+  const { markdown, ignored, unreadable } = makeReport({ ...server, entries: [...lock, { unreadable: 'Not an HTTP/1.1 request' }] });
+  assert.deepEqual([ignored, unreadable], [[], 1]);
   assert.match(markdown, /1 connection couldn't be read/);
 });
 

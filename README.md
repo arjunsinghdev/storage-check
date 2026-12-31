@@ -11,9 +11,15 @@ This GitHub Action watches the requests your own tests send. It reports when the
 Add one step after your server has started. Your tests then talk to port 9100, and everything is passed on.
 
 ```yaml
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
+    env: # what your tests use to sign in, as before
+      AWS_ACCESS_KEY_ID: test-key
+      AWS_SECRET_ACCESS_KEY: test-secret
+      AWS_REGION: us-east-1
     services:
       storage:
         image: rustfs/rustfs:1.1.0
@@ -27,15 +33,17 @@ jobs:
         with:
           target: http://localhost:9000
       - run: npm test   # or whatever runs your storage tests
-        env:
-          AWS_ENDPOINT_URL: http://127.0.0.1:9100
 ```
+
+The action sets `AWS_ENDPOINT_URL` for the steps after it, and most AWS libraries read that by themselves. If your tests get their address another way, such as in code or from `AWS_ENDPOINT_URL_S3`, change it to `http://127.0.0.1:9100`. Requests that go straight to the server aren't seen.
 
 ## Or let it start the server
 
 This runs your tests on five real servers, one job each.
 
 ```yaml
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -54,7 +62,7 @@ jobs:
 
 It sets the address, keys and region that most AWS libraries read by themselves (`AWS_ENDPOINT_URL`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` and `AWS_DEFAULT_REGION`). If your tests use their own settings, use the [outputs](#outputs).
 
-Turn on **path-style addresses** in your client, such as `forcePathStyle: true` in JavaScript.
+Turn on **path-style addresses** in your client, such as `forcePathStyle: true` in JavaScript. With `target`, addresses with the bucket in the host name work too if your server takes them.
 
 ## The report
 
@@ -90,7 +98,7 @@ Give either `target` or `server`.
 | `server` | | One of the servers above |
 | `port` | `9100` with `target`, `9000` with `server` | Port your tests connect to |
 | `set-env` | `true` | Set the `AWS_...` variables for the next steps. With `target`, that's only `AWS_ENDPOINT_URL`. Use `false` if the job also talks to real AWS |
-| `fail-on-ignored` | `false` | Fail the job when a condition was ignored |
+| `fail-on-ignored` | `false` | Fail the job when a condition was ignored, or when some traffic couldn't be read and nothing could be checked |
 
 These only work with `server`:
 
@@ -107,6 +115,13 @@ To use two servers in one job, give each its own `port` and use the outputs, bec
 
 `endpoint`, and with `server` also `access-key`, `secret-key` and `region`.
 
+## Is it safe to add?
+
+- It needs no token and no permissions, and sends nothing outside the runner. Docker downloads the server's image if you use `server`.
+- It never writes down file contents, secret keys or signatures. File names and the server's error messages can appear in the report.
+- With `server`, the job log also shows the last 100 lines of the server's own log. A random secret key is hidden in the logs. One you choose yourself isn't, so don't use a real one.
+- `v0` moves when there's a new version. To stay on one you've read, use its full commit instead: `arjunsinghdev/storage-check@<commit>`.
+
 ## How it works
 
 ```
@@ -117,7 +132,7 @@ your tests  ->  recorder  ->  storage server
 ```
 
 1. [start.js](src/start.js) gets the server ready. If it starts the server itself, it waits until it can really save a file.
-2. [proxy.js](src/proxy.js) copies every byte straight through. [conversation.js](src/conversation.js) reads a copy and notes what was asked and answered. It never notes file contents, secret keys or signatures, but file names and the server's error messages can appear in the report.
+2. [proxy.js](src/proxy.js) copies every byte straight through. [conversation.js](src/conversation.js) reads a copy and notes what was asked and answered.
 3. [ignored.js](src/ignored.js) looks for conditions the server didn't apply. It doesn't guess from the server's name. It reports a case only if the recorded requests prove it: the file was there, and nothing could have removed it in between. If two requests overlapped and either order was possible, it stays quiet.
 4. [report.js](src/report.js) and [finish.js](src/finish.js) write the report and remove the server.
 
@@ -125,7 +140,7 @@ It's plain JavaScript with no dependencies.
 
 ## Limits
 
-- It proves ignored `If-None-Match: *` and `If-Match` conditions. Other silent differences aren't detected yet.
+- It proves ignored `If-None-Match: *` and `If-Match` conditions on requests that save, copy or delete a file. Conditions on reads, `If-Match: *` and requests with a `versionId` aren't checked. Other silent differences aren't detected yet.
 - It only sees what your tests send. "Nothing found" doesn't prove the server is safe.
 - It must see all changes. If something else deletes files behind its back, a report can be wrong.
 - If a test changes one file more than 1000 times, only the first 1000 changes are judged.

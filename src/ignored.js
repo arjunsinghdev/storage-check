@@ -7,18 +7,19 @@
 // Nothing here is guessed from the server's name. A case is reported only when the recorded requests
 // prove it: the file must have been there, or changed, at that moment. When requests overlapped and
 // either order was possible, it stays quiet.
-import { locate, operation } from './operations.js';
+import { locate, operation, place } from './operations.js';
 
 const WRITES = ['PutObject', 'CopyObject', 'CompleteMultipartUpload'];
 const MAX_PER_FILE = 1000; // keeps the comparison quick when a test hammers one file
 
 export function findIgnoredConditions(entries) {
   const found = [];
-  const { files, bucketWide } = sortChanges(entries);
-  for (const own of files.values()) {
-    if (own.length < 2 || !own.some((change) => change.onlyIfNew || change.onlyIfVersion)) continue; // nothing to compare
-    const all = firstPart([...own, ...bucketWide.filter((change) => change.bucket === own[0].bucket)]);
-    for (const change of all) {
+  const { files, wide } = sortChanges(entries);
+  for (const changes of files.values()) {
+    if (changes.length < 2 || !changes.some((change) => change.onlyIfNew || change.onlyIfVersion)) continue; // nothing to compare
+    const own = firstPart(changes);
+    const all = [...own, ...relevant(wide, own)];
+    for (const change of own) {
       if (!change.worked) continue;
       if (change.onlyIfNew && fileWasThere(change, all)) found.push({ kind: 'only-if-new', ...change });
       if (change.onlyIfVersion && fileHadChanged(change, all)) found.push({ kind: 'only-if-unchanged', ...change });
@@ -35,56 +36,91 @@ function firstPart(changes) {
   return changes.slice(0, MAX_PER_FILE).map((change) => (change.end < limit ? change : { ...change, end: Infinity, worked: false }));
 }
 
-// Everything that wrote or may have removed each file, and everything that may have touched a whole bucket.
+// The wide changes that could have touched this file. A test suite can clean up thousands of times between
+// two changes of one file, and then one of those says as much as all of them.
+function relevant(wide, own) {
+  const moments = own.flatMap(({ since, begin, end }) => [since ?? begin, begin, end]).sort((a, b) => a - b);
+  const [first, last] = [moments[0], moments.at(-1)];
+  const different = new Map();
+  for (const change of wide) {
+    if (change.end <= first || change.begin >= last || !change.touches(own[0])) continue;
+    different.set(`${countBefore(moments, change.begin)} ${countBefore(moments, change.end)}`, change);
+  }
+  return different.values();
+}
+
+function countBefore(moments, time) {
+  let [low, high] = [0, moments.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (moments[middle] < time) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+// files: everything that wrote or may have removed each file.
+// wide: everything that may have changed other files too, with a function that says which.
 function sortChanges(entries) {
   const files = new Map();
-  const bucketWide = [];
+  const wide = [];
   const uploads = new Map(); // when the first multipart upload of each file started
+  const severalPlaces = new Set(entries.map(place)).size > 1;
   for (const entry of entries) {
     const name = operation(entry);
     const { bucket, key } = locate(entry);
-    const file = `${bucket}/${key}`;
+    const where = place(entry);
+    const file = `${where} ${bucket}/${key}`;
     if (name === 'CreateMultipartUpload') uploads.set(file, Math.min(entry.begin, uploads.get(file) ?? Infinity));
 
     // A read that finds nothing also counts: the file was gone at that moment.
     const missing = entry.status === 404 && ['GetObject', 'HeadObject'].includes(name);
     const refused = entry.status >= 400 && entry.status < 500;
-    if (!missing && (refused || harmless(entry.method, name))) continue;
+    if (!missing && (refused || harmless(entry.method, name, where))) continue;
+
+    const end = entry.end ?? Infinity; // no answer: the server may still act on it later
+    const oneFile = WRITES.includes(name) || missing || (name === 'DeleteObject' && !entry.options.includes('x-minio-force-delete'));
+    if (!oneFile) {
+      const inBucket = (other) => !ONE_BUCKET.includes(name) || other.bucket === bucket;
+      // Once a bucket has such a rule, the server may change files by itself at any time.
+      const lasts = entry.query.includes('lifecycle') || entry.query.includes('replication');
+      wide.push({ begin: entry.begin, end: lasts ? Infinity : end, removes: true, restores: true, touches: (other) => other.place !== where || inBucket(other) });
+      continue;
+    }
+    // Sent to another host name, it may be about any file here: see place().
+    if (severalPlaces && !missing) wide.push({ begin: entry.begin, end, removes: true, restores: true, touches: (other) => other.place !== where });
 
     const writes = WRITES.includes(name);
     const oneVersion = entry.query.includes('versionId');
-    const change = {
-      operation: name, bucket, key, begin: entry.begin, missing,
-      end: entry.end ?? Infinity, // no answer: the server may still act on it later
+    if (!files.has(file)) files.set(file, []);
+    files.get(file).push({
+      operation: name, place: where, bucket, key, begin: entry.begin, end, missing,
       worked: entry.end !== undefined && entry.status >= 200 && entry.status < 300 && !entry.code,
       removes: !writes,
-      restores: !writes && !missing && (name !== 'DeleteObject' || oneVersion), // may bring an older version back
+      restores: !writes && !missing && oneVersion, // may bring an older version back
       etag: bare(entry.etag),
       onlyIfNew: entry['if-none-match']?.trim() === '*',
       // "*" and lists fit more than one version, and with a versionId servers don't agree on what to compare.
       onlyIfVersion: /[*,]/.test(entry['if-match']) || oneVersion ? undefined : bare(entry['if-match']),
-    };
-    if (writes || missing || name === 'DeleteObject') {
-      if (!files.has(file)) files.set(file, []);
-      files.get(file).push(change);
-    } else {
-      // Once a bucket has a lifecycle rule, the server may delete files by itself at any time.
-      if (name === 'PutBucketLifecycleConfiguration') change.end = Infinity;
-      bucketWide.push(change);
-    }
+    });
   }
   // Amazon may treat a multipart upload as old as its start, so a delete or save after that can win from it.
   for (const [file, changes] of files) {
     for (const change of changes) if (change.operation === 'CompleteMultipartUpload') change.since = uploads.get(file) ?? 0;
   }
-  return { files, bucketWide };
+  return { files, wide };
 }
 
-// Can't change what is in a file. Anything we don't know may have changed every file in the bucket.
-function harmless(method, name) {
+// The other wide operations, and all unknown ones, may reach every bucket.
+const ONE_BUCKET = ['DeleteObjects', 'DeleteObject', 'DeleteBucket', 'PostObject', 'CreateBucket', 'PutBucketLifecycleConfiguration'];
+
+// Can't change what is in a file. Anything we don't know may have changed every file, such as a call that resets a test server.
+function harmless(method, name, where) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
-  if (['CreateBucket', 'CreateMultipartUpload', 'UploadPart', 'UploadPartCopy', 'AbortMultipartUpload'].includes(name)) return true;
-  return /^(Put|Delete)(Bucket|Object)[A-Z]/.test(name) && name !== 'PutBucketLifecycleConfiguration'; // settings, such as PutObjectTagging
+  if (name === 'CreateBucket') return !where; // on "bucket.example.com" this may have been a file
+  if (['CreateMultipartUpload', 'UploadPart', 'UploadPartCopy', 'AbortMultipartUpload'].includes(name)) return true;
+  if (['PutBucketLifecycleConfiguration', 'PutBucketReplication'].includes(name)) return false;
+  return /^(Put|Delete)(Bucket|Object)[A-Z]/.test(name); // settings, such as PutObjectTagging
 }
 
 const bare = (etag) => etag?.trim().replace(/^W\//, '').replaceAll('"', '') || undefined;
