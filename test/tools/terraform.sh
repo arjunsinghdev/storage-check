@@ -40,4 +40,6 @@ first_result=worked
 wait "$first" || first_result=failed
 tail -n 12 first/apply.txt second/apply.txt
 if [ "$second_result" = refused ] && ! grep -q "acquiring the state lock" second/apply.txt; then echo "The second one failed for another reason"; exit 1; fi
+echo "Resources in the saved state afterwards:"
+"$tool" -chdir=second state list -no-color
 echo "RESULT $tool: first $first_result, second $second_result while the first held the lock"

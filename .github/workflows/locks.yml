@@ -3,6 +3,7 @@ name: Locks in real tools
 on:
   workflow_dispatch:
   push:
+    branches: ['**'] # not for version tags
     paths: ['.github/workflows/locks.yml', 'test/tools/**']
 permissions:
   contents: read
