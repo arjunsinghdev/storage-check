@@ -85,9 +85,12 @@ async function makeBuckets(server, keys, buckets) {
     const { status, text } = await send(method, `${server}${path}`, keys, body);
     if (!good.includes(status)) throw new Error(`${what} answered ${status} ${text.slice(0, 300)}`);
   };
+  // As on Amazon, a bucket outside us-east-1 has to name its region.
+  const place = keys.region === 'us-east-1' ? '' :
+    `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>${keys.region}</LocationConstraint></CreateBucketConfiguration>`;
   const spare = 'storage-check-ready';
   for (const bucket of buckets.length ? buckets : [spare]) {
-    await ask(`Creating bucket ${bucket}`, [200, 409], 'PUT', `/${bucket}`);
+    await ask(`Creating bucket ${bucket}`, [200, 409], 'PUT', `/${bucket}`, place);
     await ask('Saving a file', [200], 'PUT', `/${bucket}/storage-check-ready`, 'ready');
     await ask('Deleting a file', [200, 204], 'DELETE', `/${bucket}/storage-check-ready`);
   }
