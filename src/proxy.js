@@ -86,10 +86,7 @@ export function createProxy(server, record) {
       entry.status = 0;
       entry.code = response.destroyed ? 'ClientLeft' : error.code;
       save();
-      if (!response.destroyed) {
-        response.writeHead(502, { 'Content-Type': 'text/plain' });
-        response.end(`storage-check: the storage server did not answer (${error.code})\n`);
-      }
+      response.destroy(); // the server cut the connection, so the test sees the same
     });
 
     // The test gave up, so stop asking the server.

@@ -119,10 +119,10 @@ test('shows which requests overlapped', async () => {
   assert.ok(entries[0].begin < entries[1].end && entries[1].begin < entries[0].end);
 });
 
-test('a server that is not there gives 502', async () => {
+test('when the server is gone, the test sees a cut connection', async () => {
   const entries = [];
   const port = await listen(createProxy({ host: '127.0.0.1', port: 1 }, (entry) => entries.push(entry)));
-  assert.equal((await fetch(`http://127.0.0.1:${port}/b/a`)).status, 502);
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/b/a`));
   await saved(entries);
   assert.deepEqual([entries[0].status, entries[0].end, entries[0].code], [0, undefined, 'ECONNREFUSED']);
 });
@@ -200,4 +200,17 @@ test('a program that asks before uploading gets the answer of the server, not ou
   assert.deepEqual(await upload('/b/new'), [200, true]);
   assert.deepEqual(await upload('/b/refused'), [412, false]);
   await saved(entries, 2);
+});
+
+test('a server that cuts the connection during an upload does not hang the test', { timeout: 10_000 }, async () => {
+  const entries = [];
+  const server = net.createServer((socket) => socket.on('error', () => {}).once('data', () => socket.resetAndDestroy()));
+  const port = await listen(createProxy({ host: '127.0.0.1', port: await listen(server) }, (entry) => entries.push(entry)));
+  const socket = net.connect(port, '127.0.0.1');
+  socket.on('error', () => {});
+  socket.write(`PUT /b/a HTTP/1.1\r\nHost: x\r\nContent-Length: ${20 * 1024 * 1024}\r\n\r\n`);
+  socket.write(randomBytes(20 * 1024 * 1024));
+  await new Promise((done) => socket.on('close', done));
+  await saved(entries);
+  assert.equal(entries[0].status, 0);
 });
