@@ -16,13 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tool: [curl, tofu, deltalake==1.7.0, deltalake==1.8.0, icechunk==2.6.1, slatedb==0.19.0]
+        tool: [curl, tofu, tofu-new-project, deltalake==1.7.0, deltalake==1.8.0, icechunk==2.6.1, slatedb==0.19.0]
         server: [garage, garage-guarded, seaweedfs, rustfs, versitygw, minio]
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - if: matrix.tool == 'tofu'
+      - if: startsWith(matrix.tool, 'tofu')
         uses: opentofu/setup-opentofu@v1
         with:
           tofu_version: 1.13.14
@@ -31,4 +31,4 @@ jobs:
         env:
           SERVER: ${{ matrix.server }}
           TOOL: ${{ matrix.tool }}
-          TIMES: ${{ matrix.tool == 'tofu' && 3 || 5 }}
+          TIMES: ${{ startsWith(matrix.tool, 'tofu') && 3 || 5 }}

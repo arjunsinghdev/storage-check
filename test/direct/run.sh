@@ -69,6 +69,7 @@ for bucket in "${buckets[@]}"; do
       put "$url" > /dev/null
       echo "RESULT curl: create $new, create again $again (file says '$now'), save with an old ETag $stale (file says '$(cat "$work/answer.txt")')" ;;
     tofu) bash "$here/../tools/terraform.sh" tofu "$bucket" ;;
+    tofu-new-project) NEW_PROJECT=1 bash "$here/../tools/terraform.sh" tofu "$bucket" ;;
     deltalake==*) python "$tool" "$here/../tools/tables.py" delta "$bucket" ;;
     icechunk==* | slatedb==*) python "$tool" "$here/../tools/writers.py" "${tool%%==*}" "$bucket" ;;
   esac
