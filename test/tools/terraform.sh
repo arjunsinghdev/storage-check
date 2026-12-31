@@ -6,7 +6,7 @@
 set -euo pipefail
 tool="$1" bucket="$2"
 export AWS_ENDPOINT_URL_S3="$AWS_ENDPOINT_URL" TF_IN_AUTOMATION=1
-"$tool" version | head -1
+"$tool" version | head -2
 cd "$(mktemp -d)"
 for who in base first second; do
   mkdir "$who"
@@ -44,6 +44,6 @@ second_result=worked
 "$tool" -chdir=second apply -no-color -auto-approve > second/apply.txt 2>&1 || second_result=refused
 first_result=worked
 wait "$first" || first_result=failed
-for who in first second; do echo "What the $who one was told:"; grep -E "Apply complete|Error" "$who/apply.txt" || tail -n 12 "$who/apply.txt"; done
+for who in first second; do echo "What the $who one was told:"; grep -E -A1 "Apply complete|Error" "$who/apply.txt" || tail -n 12 "$who/apply.txt"; done
 if [ "$second_result" = refused ] && ! grep -q "acquiring the state lock" second/apply.txt; then echo "The second one failed for another reason"; exit 1; fi
 echo "RESULT $tool: first $first_result, second $second_result while the first held the lock. Saved afterwards: $("$tool" -chdir=second state list -no-color | tr '\n' ' ')"

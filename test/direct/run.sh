@@ -2,11 +2,12 @@
 # Runs one tool straight against one storage server, several times. The recorder isn't used here, so it can't be the cause.
 # With "garage-guarded", guard.js stands in front of Garage and refuses what Garage should have refused.
 # If the losses stop then, the ignored conditions were the cause.
-# Usage: run.sh SERVER TOOL TIMES
+# Usage: run.sh SERVER TOOL TIMES, on Linux with Docker. It removes the server again at the end. See README.md here.
 set -euo pipefail
 server="$1" tool="$2" times="$3"
 here="$(cd "$(dirname "$0")" && pwd)"
-work="$(mktemp -d)"
+work="$(mktemp -d)" name="storage-check-direct-$$" guard=
+trap '[ -z "$guard" ] || kill "$guard" 2> /dev/null || true; docker rm -f "$name" > /dev/null 2>&1 || true' EXIT
 export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1 AWS_ACCESS_KEY_ID=test-key AWS_SECRET_ACCESS_KEY=test-secret
 buckets=(); for i in $(seq "$times"); do buckets+=("work$i"); done
 
@@ -25,8 +26,8 @@ rpc_secret = "$(openssl rand -hex 32)"
 s3_region = "us-east-1"
 api_bind_addr = "[::]:3900"
 TOML
-    docker run -d --name storage -p 3900:3900 -v "$work/garage.toml:/etc/garage.toml:ro" -v garage:/var/lib/garage dxflrs/garage:v2.6.0
-    garage() { docker exec storage /garage "$@" 2>/dev/null; }
+    docker run -d --rm --name "$name" -p 3900:3900 -v "$work/garage.toml:/etc/garage.toml:ro" --tmpfs /var/lib/garage dxflrs/garage:v2.6.0
+    garage() { docker exec "$name" /garage "$@" 2>/dev/null; }
     until garage status > /dev/null; do sleep 1; done
     garage layout assign -z dc1 -c 1G "$(garage node id -q | cut -d@ -f1)"
     garage layout apply --version 1 > /dev/null
@@ -37,10 +38,10 @@ TOML
       garage bucket create "$bucket" > /dev/null
       garage bucket allow --read --write --owner "$bucket" --key test > /dev/null
     done ;;
-  seaweedfs) port=8333; docker run -d --name storage -p 8333:8333 -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY chrislusf/seaweedfs:4.40 mini -dir=/data ;;
-  rustfs) port=9000; docker run -d --name storage -p 9000:9000 -e RUSTFS_ACCESS_KEY="$AWS_ACCESS_KEY_ID" -e RUSTFS_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" rustfs/rustfs:1.1.0 ;;
-  versitygw) port=7070; docker run -d --name storage -p 7070:7070 --tmpfs /data -e ROOT_ACCESS_KEY="$AWS_ACCESS_KEY_ID" -e ROOT_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" versity/versitygw:v1.12.0 posix /data ;;
-  minio) port=9000; docker run -d --name storage -p 9000:9000 -e MINIO_ROOT_USER="$AWS_ACCESS_KEY_ID" -e MINIO_ROOT_PASSWORD="$AWS_SECRET_ACCESS_KEY" pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data ;;
+  seaweedfs) port=8333; docker run -d --rm --name "$name" -p 8333:8333 -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY chrislusf/seaweedfs:4.40 mini -dir=/data ;;
+  rustfs) port=9000; docker run -d --rm --name "$name" -p 9000:9000 -e RUSTFS_ACCESS_KEY="$AWS_ACCESS_KEY_ID" -e RUSTFS_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" rustfs/rustfs:1.1.0 ;;
+  versitygw) port=7070; docker run -d --rm --name "$name" -p 7070:7070 --tmpfs /data -e ROOT_ACCESS_KEY="$AWS_ACCESS_KEY_ID" -e ROOT_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" versity/versitygw:v1.12.0 posix /data ;;
+  minio) port=9000; docker run -d --rm --name "$name" -p 9000:9000 -e MINIO_ROOT_USER="$AWS_ACCESS_KEY_ID" -e MINIO_ROOT_PASSWORD="$AWS_SECRET_ACCESS_KEY" pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data ;;
 esac
 export AWS_ENDPOINT_URL="http://127.0.0.1:$port"
 if [[ "$server" != garage* ]]; then
@@ -48,6 +49,7 @@ if [[ "$server" != garage* ]]; then
 fi
 if [ "$server" = garage-guarded ]; then
   node "$here/guard.js" 9200 "$port" > "$work/guard.txt" &
+  guard=$!
   export AWS_ENDPOINT_URL=http://127.0.0.1:9200
   until curl -s -o /dev/null "$AWS_ENDPOINT_URL"; do sleep 0.2; done
 fi

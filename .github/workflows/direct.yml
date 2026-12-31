@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['**'] # not for version tags
-    paths: ['.github/workflows/direct.yml', 'test/direct/**', 'test/tools/**']
+    paths: ['.github/workflows/direct.yml', 'test/direct/*.sh', 'test/direct/*.js', 'test/tools/**']
 permissions:
   contents: read
 jobs:
