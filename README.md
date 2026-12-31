@@ -6,6 +6,18 @@ Many programs build locks and "create once" steps from one S3 request: *save thi
 
 This GitHub Action watches the requests your own tests send. It reports when the server ignored a condition, and what the server refused.
 
+## What it has found
+
+Four well-known tools, each used by several people at once, on five servers. [See the run](https://github.com/arjunsinghdev/storage-check/actions/runs/52971409999), or [the tests](test/tools).
+
+| Tool | Garage 2.6.0 | SeaweedFS, RustFS, Versity Gateway, MinIO |
+|---|---|---|
+| Terraform 1.17.3 and OpenTofu 1.13.14, with `use_lockfile` | The lock didn't hold. Two people changed one project at once. The second was told "Apply complete", but their change is missing from the saved state | Safe: the second was refused |
+| Delta Lake 1.7.0 (Python) | 14 of 41 saved rows were lost, without an error | Safe: nothing lost |
+| Lance 15.0.0 (Python) | 14 of 41 saved rows were lost, without an error | Safe: nothing lost |
+
+In each case the report named the cause and the file. Garage says openly that it [doesn't support these conditions](https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/). The trouble is that nothing tells you when a tool depends on them. The number of lost rows changes from run to run.
+
 ## Check a server you already run
 
 Add one step after your server has started. Your tests then talk to port 9100, and everything is passed on.
