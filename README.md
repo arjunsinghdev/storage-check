@@ -64,7 +64,7 @@ It's on the summary page of the run. This is what the AWS command line gets on G
 >
 > The server said yes to these, but didn't do what was asked. Your tests may still have passed.
 >
-> - **"Only if the file doesn't exist" was ignored 1 time.** Example: `second/lock`. The file was already there. So the PutObject with `If-None-Match: *` should have been refused with 412, but the server said yes and replaced the file.
+> - **"Only if the file doesn't exist" was ignored 1 time.** Example: `second/lock`. The file was already there. So the PutObject with `If-None-Match: *` should have been refused, but the server said yes and saved the file.
 >
 > Anything built on this, such as a lock or a "create once" step, isn't safe on this server. Garage lists this as a [known limit](https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/) that its design rules out.
 
@@ -128,6 +128,7 @@ It's plain JavaScript with no dependencies.
 - It proves ignored `If-None-Match: *` and `If-Match` conditions. Other silent differences aren't detected yet.
 - It only sees what your tests send. "Nothing found" doesn't prove the server is safe.
 - It must see all changes. If something else deletes files behind its back, a report can be wrong.
+- If a test changes one file more than 1000 times, only the first 1000 changes are judged.
 - Plain HTTP only, on Linux runners. `server` also needs Docker and doesn't work inside a job that uses `container:`.
 - Testing hosted services such as Backblaze B2 or Cloudflare R2 isn't possible yet.
 - The recorder can be reached from the runner's network, the same as a server under `services:`. That matters on your own runners, not on GitHub's.

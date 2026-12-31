@@ -27,7 +27,7 @@ export const servers = {
     title: 'RustFS',
     image: 'rustfs/rustfs:1.1.0',
     port: 9000,
-    options: ({ accessKey, secretKey }) => ['-e', `RUSTFS_ACCESS_KEY=${accessKey}`, '-e', `RUSTFS_SECRET_KEY=${secretKey}`],
+    options: ({ accessKey, secretKey, region }) => ['-e', `RUSTFS_ACCESS_KEY=${accessKey}`, '-e', `RUSTFS_SECRET_KEY=${secretKey}`, '-e', `RUSTFS_REGION=${region}`],
   },
   versitygw: {
     title: 'Versity Gateway',

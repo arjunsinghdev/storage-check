@@ -52,10 +52,10 @@ function explainIgnored(ignored, conditions) {
     if (!cases.length) return;
     const [{ operation: name, bucket, key, removes }] = cases;
     lines.push(`- **"${asked}" was ignored ${count(cases.length, 'time')}.** Example: ${code(`${bucket}/${key}`)}. ${truth} ` +
-      `So the ${name} with \`${header}\` should have been refused with 412, but the server said yes and ${removes ? 'deleted' : 'replaced'} the file.`);
+      `So the ${name} with \`${header}\` should have been refused, but the server said yes and ${removes ? 'deleted' : 'saved'} the file.`);
   };
   explain('only-if-new', "Only if the file doesn't exist", 'If-None-Match: *', 'The file was already there.');
-  explain('only-if-unchanged', "Only if the file hasn't changed", 'If-Match', 'The file had changed since that version.');
+  explain('only-if-unchanged', "Only if the file hasn't changed", 'If-Match', 'The file had changed or was gone.');
   lines.push('', `Anything built on this, such as a lock or a "create once" step, isn't safe on this server. ${conditions}`.trim());
   return lines;
 }

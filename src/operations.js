@@ -13,8 +13,9 @@ const VERBS = { GET: 'Get', PUT: 'Put', DELETE: 'Delete' };
 // "/bucket/folder/file" and "bucket.localhost" + "/folder/file" both give { bucket, key }.
 export function locate({ host, path }) {
   let full = path;
-  const name = host.replace(/:\d+$/, '');
-  if (name.endsWith('.localhost')) full = `/${name.slice(0, -'.localhost'.length)}${path}`;
+  // Bucket names have at least 3 letters, so "s3.localhost" is a server and not a bucket.
+  const [, inHost] = host.match(/^(.{3,})\.localhost(?::\d+)?$/i) ?? [];
+  if (inHost) full = `/${inHost.toLowerCase()}${path}`;
   const [, bucket, key = ''] = full.match(/^\/([^/]*)\/?(.*)$/s) ?? [null, '', ''];
   return { bucket: decode(bucket), key: decode(key) };
 }
@@ -49,6 +50,7 @@ export function operation(entry) {
   }
   if (method === 'PUT') {
     if (has('uploadId')) return copies ? 'UploadPartCopy' : 'UploadPart';
+    if (has('renameObject')) return 'RenameObject';
     return copies ? 'CopyObject' : 'PutObject';
   }
   if (method === 'POST') {

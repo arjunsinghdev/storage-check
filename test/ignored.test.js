@@ -38,6 +38,8 @@ test('only-if-new: quiet when the file may have been removed in between', () => 
     request('POST', 3, 4, 200, { path: '/b', query: ['delete'] }),
     request('DELETE', 3, 4, 204, { path: '/b' }),
     request('PUT', 0, 0.5, 200, { path: '/b', query: ['lifecycle'] }), // the server deletes old files by itself
+    request('PUT', 3, 4, 200, { path: '/b/other', query: ['renameObject'] }), // may have moved this file away
+    request('POST', 3, 4, 200, { path: '/b/x', query: ['something-new'] }), // we don't know what this does
   ];
   for (const removal of removals) assert.deepEqual(kinds(save(1, 2, 'a'), removal, save(5, 6, 'b', NEW)), [], JSON.stringify(removal));
   // A delete that started before the first save but ended after it could have come second.
@@ -57,6 +59,13 @@ test('only-if-new: two overlapping winners are reported once', () => {
   assert.deepEqual(kinds(save(1, 4, 'a', NEW), save(2, 3, 'b', NEW)), ['only-if-new']);
 });
 
+test('only-if-new: reports a lock that two workers got after both saw it was free', () => {
+  const look = (begin, end) => request('GET', begin, end, 404);
+  assert.deepEqual(kinds(look(1, 3), look(2, 5), save(4, 7, 'a', NEW), save(6, 8, 'b', NEW)), ['only-if-new']);
+  // Here the second look came after the first save, so something removed the file.
+  assert.deepEqual(kinds(save(1, 2, 'a', NEW), look(3, 4), save(5, 6, 'b', NEW)), []);
+});
+
 test('only-if-new: quiet when an overlapping plain save could have come second', () => {
   assert.deepEqual(kinds(save(1, 3, 'a'), save(2, 4, 'b', NEW)), []);
 });
@@ -68,9 +77,27 @@ test('only-if-new: works for multipart uploads and copies', () => {
   assert.deepEqual(kinds(save(1, 2, 'a'), copy), ['only-if-new']);
 });
 
+test('quiet when a delete or save came after a multipart upload started', () => {
+  const start = request('POST', 1, 2, 200, { query: ['uploads'] });
+  const finish = request('POST', 5, 6, 200, { query: ['uploadId'], etag: '"m-1"' });
+  assert.deepEqual(kinds(start, request('DELETE', 3, 4, 204), finish, save(7, 8, 'b', NEW)), []);
+  assert.deepEqual(kinds(start, save(3, 4, 'p'), finish, save(7, 8, 'b', VERSION('p'))), []);
+  assert.deepEqual(kinds(start, finish, save(7, 8, 'b', NEW)), ['only-if-new']);
+});
+
 test('only-if-unchanged: reports a stale version', () => {
   assert.deepEqual(kinds(save(1, 2, 'a'), save(3, 4, 'b'), save(5, 6, 'c', VERSION('a'))), ['only-if-unchanged']);
   assert.deepEqual(kinds(save(1, 2, 'b'), request('DELETE', 3, 4, 204, VERSION('a'))), ['only-if-unchanged']);
+});
+
+test('only-if-unchanged: a file that is gone has no version', () => {
+  const gone = request('DELETE', 3, 4, 204);
+  assert.deepEqual(kinds(save(1, 2, 'a'), gone, save(5, 6, 'b', VERSION('a'))), ['only-if-unchanged']);
+  assert.deepEqual(kinds(save(1, 2, 'a'), gone, request('GET', 4.2, 4.4, 404), save(5, 6, 'b', VERSION('a'))), ['only-if-unchanged']);
+  assert.deepEqual(kinds(save(1, 2, 'a'), gone, request('PUT', 4.2, undefined, 0), save(5, 6, 'b', VERSION('a'))), []);
+  // Amazon says yes when you delete a file that is already gone, whatever version you ask for.
+  assert.deepEqual(kinds(save(1, 2, 'a'), gone, request('DELETE', 5, 6, 204, VERSION('a'))), []);
+  assert.deepEqual(kinds(request('DELETE', 1, 2, 204, VERSION('a')), request('DELETE', 3, 4, 204, VERSION('a'))), []);
 });
 
 test('only-if-unchanged: quiet when the version was right, unknown or could have been', () => {
@@ -78,6 +105,9 @@ test('only-if-unchanged: quiet when the version was right, unknown or could have
   assert.deepEqual(kinds(save(1, 2, 'a'), save(3, 4, 'b', { 'if-match': 'a' })), []); // no quotes
   assert.deepEqual(kinds(save(1, 2, 'b', VERSION('a'))), []); // written before we were watching
   assert.deepEqual(kinds(save(1, 2, 'a'), save(3, 4, 'b', { 'if-match': '*' })), []);
+  assert.deepEqual(kinds(save(1, 2, 'a'), save(3, 4, 'b', { 'if-match': '"*"' })), []);
+  assert.deepEqual(kinds(save(1, 2, 'a'), save(3, 4, 'b', { 'if-match': '"old", "a"' })), []);
+  assert.deepEqual(kinds(save(1, 2, 'b'), request('DELETE', 3, 4, 204, { query: ['versionId'], ...VERSION('a') })), []);
   assert.deepEqual(kinds(request('PUT', 1, 2, 200), save(3, 4, 'c', VERSION('a'))), []); // no ETag seen
   assert.deepEqual(kinds(save(1, 2, 'b'), request('PUT', 2.5, undefined, 0), save(3, 4, 'c', VERSION('a'))), []);
   assert.deepEqual(kinds(save(1, 2, 'b'), save(2.5, 5, 'a'), save(3, 4, 'c', VERSION('a'))), []);
@@ -89,6 +119,14 @@ test('only-if-unchanged: two requests that replaced the same version', () => {
   assert.deepEqual(kinds(save(1, 3, 'a', VERSION('a')), save(2, 4, 'c', VERSION('a'))), []);
   // Something put version "a" back in between.
   assert.deepEqual(kinds(save(1, 2, 'b', VERSION('a')), save(3, 4, 'a'), save(5, 6, 'c', VERSION('a'))), []);
+  assert.deepEqual(kinds(save(1, 2, 'b', VERSION('a')), request('DELETE', 3, 4, 204, { query: ['versionId'] }), save(5, 6, 'c', VERSION('a'))), []);
+  assert.deepEqual(kinds(save(1, 2, 'b', VERSION('a')), request('POST', 3, 4, 204, { path: '/b' }), save(5, 6, 'c', VERSION('a'))), []);
+});
+
+test('quiet about a slow request that outlasts the part we look at', () => {
+  const many = Array.from({ length: 1500 }, (_, i) => save(4 + 2 * i, 5 + 2 * i, 'x'));
+  const entries = [save(1, 9000, 'a', NEW), save(2, 3, 'b', NEW), ...many, request('DELETE', 8000, 8001, 204)];
+  assert.deepEqual(kinds(...entries), []); // the slow one may have come last, after the delete
 });
 
 test('stays quick when thousands of requests hit one file', () => {
