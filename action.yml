@@ -33,7 +33,7 @@ inputs:
     description: Set AWS_ENDPOINT_URL, and with server also the AWS keys and region, for the steps that follow
     default: 'true'
   fail-on-ignored:
-    description: Fail the job if the server said yes to a condition but did not apply it, or if some traffic could not be read
+    description: Fail the job if the server said yes to a condition but did not apply it, or if nothing could be checked
     default: 'false'
 outputs:
   endpoint:

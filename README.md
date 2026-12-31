@@ -8,13 +8,15 @@ This GitHub Action watches the requests your own tests send. It reports when the
 
 ## What it has found
 
-Four well-known tools, each used by several people at once, on five servers. [See the run](https://github.com/arjunsinghdev/storage-check/actions/runs/52971409999), or [the tests](test/tools).
+Six well-known tools, each used by several programs at once, on five servers. [See the run](https://github.com/arjunsinghdev/storage-check/actions/runs/52996494048), or [the tests](test/tools).
 
 | Tool | Garage 2.6.0 | SeaweedFS, RustFS, Versity Gateway, MinIO |
 |---|---|---|
 | Terraform 1.17.3 and OpenTofu 1.13.14, with `use_lockfile` | The lock didn't hold. Two people changed one project at once. The second was told "Apply complete", but their change is missing from the saved state | Safe: the second was refused |
-| Delta Lake 1.7.0 (Python) | 14 of 41 saved rows were lost, without an error | Safe: nothing lost |
-| Lance 15.0.0 (Python) | 14 of 41 saved rows were lost, without an error | Safe: nothing lost |
+| Delta Lake 1.7.0 (Python) | 16 of 41 saved rows were lost, without an error | Safe: nothing lost |
+| Lance 15.0.0 (Python) | 11 of 41 saved rows were lost, without an error | Safe: nothing lost |
+| Icechunk 2.6.1 (Python) | 19 of 40 commits were lost, without an error | Safe: nothing lost |
+| SlateDB 0.19.0 (Python) | A writer that should have been shut out kept writing for a while. 4 of its rows were lost, though it was told they were saved | Safe: it was shut out at once |
 
 In each case the report named the cause and the file. Garage says openly that it [doesn't support these conditions](https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/). The trouble is that nothing tells you when a tool depends on them. The number of lost rows changes from run to run.
 
@@ -88,7 +90,7 @@ It's on the summary page of the run. This is what the AWS command line gets on G
 >
 > Anything built on this, such as a lock or a "create once" step, isn't safe on this server. Garage lists this as a [known limit](https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/) that its design rules out.
 
-It also lists what the server refused and which S3 features your tests used. Everyday answers such as "not found" are only counted. If your tests never reached the server, it says so.
+It also lists what the server refused and which S3 features your tests used. Everyday answers such as "not found" are only counted. If your tests never reached the server, or never tried a condition, it says so.
 
 ## Servers
 
@@ -110,7 +112,7 @@ Give either `target` or `server`.
 | `server` | | One of the servers above |
 | `port` | `9100` with `target`, `9000` with `server` | Port your tests connect to |
 | `set-env` | `true` | Set the `AWS_...` variables for the next steps. With `target`, that's only `AWS_ENDPOINT_URL`. Use `false` if the job also talks to real AWS |
-| `fail-on-ignored` | `false` | Fail the job when a condition was ignored, or when some traffic couldn't be read and nothing could be checked |
+| `fail-on-ignored` | `false` | Fail the job when a condition was ignored, or when nothing could be checked: your tests never reached the server, or some traffic couldn't be read |
 
 These only work with `server`:
 
@@ -156,6 +158,7 @@ It's plain JavaScript with no dependencies.
 - It only sees what your tests send. "Nothing found" doesn't prove the server is safe.
 - It must see all changes. If something else deletes files behind its back, a report can be wrong.
 - If a test changes one file more than 1000 times, only the first 1000 changes are judged.
+- Files under a lifecycle or replication rule aren't judged after the rule is set, because the server may then change them by itself.
 - Plain HTTP only, on Linux runners. `server` also needs Docker and doesn't work inside a job that uses `container:`.
 - Testing hosted services such as Backblaze B2 or Cloudflare R2 isn't possible yet.
 - The recorder can be reached from the runner's network, the same as a server under `services:`. That matters on your own runners, not on GitHub's.

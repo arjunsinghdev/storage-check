@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Conversation } from '../src/conversation.js';
 import { findIgnoredConditions } from '../src/ignored.js';
 
 // Each helper returns one recorded request. begin and end say when it started and was answered.
@@ -179,4 +180,97 @@ test('stays small when a bucket is emptied after every test', () => {
   const start = performance.now();
   assert.deepEqual(kinds(...entries.slice(0, 1), ...entries.slice(1, 60_000)), []);
   assert.ok(performance.now() - start < 3000);
+});
+
+// Sends real bytes through the recorder's reader. steps are [method, address, headers, body of the answer].
+function recorded(...steps) {
+  let time = 0;
+  const entries = [];
+  for (const [method, address, headers = '', body = ''] of steps) {
+    const talk = new Conversation(() => ++time, (entry) => entries.push(entry));
+    talk.asked(Buffer.from(`${method} ${address} HTTP/1.1\r\nHost: 127.0.0.1:9100\r\n${headers}Content-Length: 0\r\n\r\n`));
+    talk.answered(Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n${body}`));
+  }
+  return entries;
+}
+const startUpload = (id) => ['POST', '/b/lock?uploads', '', `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`];
+const finishUpload = (id, headers) => ['POST', `/b/lock?uploadId=${id}`, headers, `<CompleteMultipartUploadResult><ETag>"${id}-1"</ETag></CompleteMultipartUploadResult>`];
+
+test('confirming a finished upload again is not a second save', () => {
+  for (const header of ['If-None-Match: *\r\n', 'If-Match: "a"\r\n']) {
+    assert.deepEqual(kinds(...recorded(startUpload('u1'), finishUpload('u1', header), finishUpload('u1', header))), [], header);
+  }
+  // Two different uploads are two saves.
+  assert.deepEqual(kinds(...recorded(startUpload('u1'), startUpload('u2'), finishUpload('u1', 'If-None-Match: *\r\n'), finishUpload('u2', 'If-None-Match: *\r\n'))), ['only-if-new']);
+});
+
+test('quiet when the first try to finish an upload may have worked before another save', () => {
+  const at = { query: ['uploadId'], upload: 'u1' };
+  const start = request('POST', 1, 2, 200, { query: ['uploads'], upload: 'u1' });
+  const lostAnswer = request('POST', 3, undefined, 0, { ...at, ...NEW });
+  const again = request('POST', 7, 8, 200, { ...at, ...NEW, etag: '"u1-1"' });
+  assert.deepEqual(kinds(start, lostAnswer, save(5, 6, 'x'), again), []);
+  assert.deepEqual(kinds(start, save(5, 6, 'x'), again), ['only-if-new']);
+});
+
+test('a second upload of the same name is not as old as the first', () => {
+  assert.deepEqual(kinds(...recorded(startUpload('u1'), finishUpload('u1'), ['DELETE', '/b/lock'], startUpload('u2'), finishUpload('u2'), ['PUT', '/b/lock', 'If-None-Match: *\r\n'])), ['only-if-new']);
+});
+
+test('a part of an unfinished upload is not a saved file, also with the bucket in the host', () => {
+  const at = { host: 'one.s3.example.com', path: '/lock' };
+  const start = request('POST', 1, 2, 200, { ...at, query: ['uploads'] });
+  const part = save(3, 4, 'p', { ...at, query: ['partNumber', 'uploadId'] });
+  assert.deepEqual(kinds(start, part, save(5, 6, 'x', { ...at, ...NEW })), []);
+  assert.deepEqual(kinds(save(0.1, 0.2, 'a', at), start, part, save(5, 6, 'x', { ...at, ...VERSION('a') })), []);
+  const rename = request('PUT', 3, 4, 200, { ...at, path: '/new', query: ['renameObject'] });
+  assert.deepEqual(kinds(save(1, 2, 'a', at), rename, save(5, 6, 'x', { ...at, ...NEW })), []);
+});
+
+test('a setting the server does not have (501) changes nothing', () => {
+  const taken = [save(3, 4, 'a', NEW), save(5, 6, 'b', NEW)];
+  assert.deepEqual(kinds(request('PUT', 1, 2, 501, { path: '/other', query: ['replication'] }), ...taken), ['only-if-new']);
+  assert.deepEqual(kinds(request('PUT', 1, 2, 501, { path: '/b', query: ['lifecycle'] }), ...taken), ['only-if-new']);
+});
+
+test('a save of another file through another host name excuses nothing', () => {
+  const pairs = [['one.s3.example.com', 'two.s3.example.com'], ['one.localhost', 'two.localhost'], ['127.0.0.1:9100', 'host.docker.internal:9100']];
+  for (const [host, other] of pairs) {
+    const lock = { host, path: '/x/lock' };
+    const readme = save(3, 4, 'r', { host: other, path: '/other/readme' });
+    assert.deepEqual(kinds(save(1, 2, 'a', { ...lock, ...NEW }), readme, save(5, 6, 'b', { ...lock, ...NEW })), ['only-if-new'], host);
+  }
+});
+
+test('judges conditional deletes and completed uploads of a file in no folder when the bucket is in the host', () => {
+  const at = { host: 'one.s3.example.com', path: '/lock' };
+  assert.deepEqual(kinds(save(1, 2, 'b', at), request('DELETE', 3, 4, 204, { ...at, ...VERSION('a') })), ['only-if-unchanged']);
+  const start = request('POST', 3, 4, 200, { ...at, query: ['uploads'] });
+  const finish = request('POST', 5, 6, 200, { ...at, query: ['uploadId'], etag: '"m-1"', ...NEW });
+  assert.deepEqual(kinds(save(1, 2, 'b', at), start, finish), ['only-if-new']);
+});
+
+test('still judges a file after thousands of "not found" answers', () => {
+  const polls = Array.from({ length: 1001 }, (_, i) => request('HEAD', 1 + 2 * i, 2 + 2 * i, 404));
+  assert.deepEqual(kinds(...polls, save(3001, 3002, 'a', NEW), save(3003, 3004, 'b', NEW)), ['only-if-new']);
+});
+
+test('quiet when name.localhost was the server and its bucket was deleted', () => {
+  const at = (path) => ({ host: 'seaweed.localhost:9100', path });
+  assert.deepEqual(kinds(
+    save(1, 2, 'a', { ...at('/b1/lock'), ...NEW }),
+    request('DELETE', 3, 4, 204, at('/b1')),
+    request('PUT', 5, 6, 200, at('/b1')),
+    save(7, 8, 'b', { ...at('/b1/lock'), ...NEW }),
+  ), []);
+});
+
+test('"data/" and "data" are two files when the bucket is in the host', () => {
+  const host = 'one.s3.example.com';
+  assert.deepEqual(kinds(save(1, 2, 'a', { host, path: '/data/' }), save(3, 4, 'b', { host, path: '/data', ...NEW })), []);
+});
+
+test('searching inside a file changes nothing', () => {
+  const select = request('POST', 3, 4, 200, { path: '/zzz/other.csv', query: ['select', 'select-type'] });
+  assert.deepEqual(kinds(save(1, 2, 'a', NEW), select, save(5, 6, 'b', NEW)), ['only-if-new']);
 });

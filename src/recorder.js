@@ -5,12 +5,23 @@ import { createProxy } from './proxy.js';
 
 const [listenPort, host, serverPort, logFile] = process.argv.slice(2);
 const log = openSync(logFile, 'a');
-const save = (entry) => writeSync(log, JSON.stringify(entry) + '\n');
+
+// Your tests must keep working when the disk is full, so a line that can't be written is only noted.
+let lost = false;
+function save(entry) {
+  try {
+    const text = `${lost ? '\n{"lost":true}\n' : ''}${JSON.stringify(entry)}\n`; // the line before may be cut in half
+    lost = writeSync(log, text) < Buffer.byteLength(text);
+  } catch {
+    lost = true;
+  }
+}
 
 const proxy = createProxy({ host, port: Number(serverPort) }, save);
-// The job is over. finish.js waits for this process to end before it reads the file.
+// The job is over. finish.js waits for the last line before it reads the file.
 process.on('SIGTERM', () => {
   proxy.finish();
+  save({ finished: true });
   process.exit();
 });
 proxy.on('error', (error) => process.send({ error: error.code }, () => process.exit(1)));

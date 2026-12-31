@@ -56,3 +56,14 @@ test('finds the same file however the address is written', () => {
   assert.deepEqual(locate({ host: 'localhost:9000', path: '/b/a%20b/c' }), file);
   assert.deepEqual(locate({ host: 'x', path: '/b/%zz' }), { bucket: 'b', key: '%zz' }); // not valid, kept as it is
 });
+
+test('does not mistake a bucket setting or a file for the bucket itself', () => {
+  for (const setting of ['metrics', 'analytics', 'inventory', 'intelligent-tiering']) {
+    assert.notEqual(name('PUT', `/b?${setting}&id=x`), 'CreateBucket', setting);
+    assert.notEqual(name('DELETE', `/b?${setting}&id=x`), 'DeleteBucket', setting);
+  }
+  // With the bucket in the host this may be a file, and only the server knows.
+  const photo = { host: 'one.s3.example.com', path: '/photo.jpg', query: [], options: [] };
+  assert.notEqual(operation({ ...photo, method: 'GET' }), 'ListObjects');
+  assert.notEqual(operation({ ...photo, method: 'DELETE' }), 'DeleteBucket');
+});

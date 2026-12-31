@@ -29,7 +29,7 @@ async function start(choice) {
   saveState('conditions', server?.conditions ?? '');
 
   const target = choice.target ?? (await startServer(choice, folder));
-  if (choice.target) await untilItWorks(() => fetch(`http://${target.host.includes(':') ? `[${target.host}]` : target.host}:${target.port}/`), 30_000);
+  if (choice.target) await untilItWorks(() => anyAnswer(`http://${target.host.includes(':') ? `[${target.host}]` : target.host}:${target.port}/`), 30_000);
   await startRecorder(port, target, folder);
 
   const endpoint = `http://127.0.0.1:${port}`;
@@ -117,6 +117,11 @@ function startRecorder(port, target, folder) {
       resolve();
     });
   });
+}
+
+async function anyAnswer(url) {
+  const answer = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+  await answer.body?.cancel();
 }
 
 async function untilItWorks(action, limit) {

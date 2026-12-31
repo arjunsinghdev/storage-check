@@ -39,10 +39,15 @@ test('a missing bucket is not an everyday answer', () => {
   assert.match(markdown, /`buckets` input/);
 });
 
-test('a clean run says so', () => {
-  const { markdown, ignored } = makeReport({ ...server, entries: [entry('GET', 200)] });
-  assert.deepEqual(ignored, []);
-  assert.match(markdown, /refused nothing/);
+test('a clean run says whether locks were tested at all', () => {
+  const report = (...entries) => makeReport({ ...server, entries });
+  const lock = (status) => entry('PUT', status, { begin: 3, end: 4, 'if-none-match': '*' });
+  const reading = entry('GET', 304, { 'if-none-match': '"tag"' });
+  assert.deepEqual(report(entry('GET', 200)).ignored, []);
+  assert.match(report(entry('GET', 200), reading).markdown, /locks weren't tested/);
+  assert.match(report(lock(200)).markdown, /in 1 request with a condition, none was refused/);
+  assert.match(report(entry('PUT', 200), lock(412), lock(412)).markdown, /said no 2 times because a condition wasn't met/);
+  assert.doesNotMatch(report(entry('PUT', 200), lock(200)).markdown, /No ignored condition/);
 });
 
 test('names and messages from outside cannot change the page', () => {

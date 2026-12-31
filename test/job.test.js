@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -91,4 +91,87 @@ test('notes a request that is still waiting when the job ends', { skip: process.
   await waiting;
   assert.equal(code, 0, summary);
   assert.match(summary, /still waiting for the answer when the job ended/);
+});
+
+test('does not pass a strict job when the tests never reached the recorder', async () => {
+  const { code, output } = await job(strict, async () => {});
+  assert.equal(code, 1);
+  assert.match(output, /^::error title=.* was not tested/m);
+});
+
+test('a log that cannot be written does not cut off the tests', { timeout: 20_000 }, async () => {
+  const full = join(mkdtempSync(join(tmpdir(), 'storage-check-test-')), 'full'); // while this file exists, the recorder's disk is full
+  const preload = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+    const real = fs.writeSync;
+    fs.writeSync = (...rest) => {
+      if (process.argv[1]?.endsWith('recorder.js') && fs.existsSync(process.env.FULL_DISK)) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      return real(...rest);
+    };
+    syncBuiltinESMExports();`;
+  const answers = [];
+  const { code, output } = await job({ ...strict, FULL_DISK: full, NODE_OPTIONS: `--import "data:text/javascript,${encodeURIComponent(preload)}"` }, async (port) => {
+    const ask = async (key) => answers.push(await fetch(`http://127.0.0.1:${port}/b/${key}`, { method: 'PUT', body: 'x', headers: { Connection: 'close' } }).then(({ status }) => status, (error) => error.cause?.code));
+    await ask('before');
+    writeFileSync(full, '');
+    await ask('during');
+    rmSync(full);
+    await ask('after');
+  });
+  assert.deepEqual(answers, [200, 200, 200]);
+  assert.equal(code, 1, output); // a request is missing from the recording, so a strict job can't rely on it
+});
+
+test('does not pass a strict job when the recording is damaged or stopped early', { timeout: 20_000 }, async () => {
+  const save = (begin) => JSON.stringify({ method: 'PUT', host: 'h', path: '/b/lock', query: [], options: [], 'if-none-match': '*', begin, status: 200, end: begin + 1 });
+  const finish = async (recording, alive) => {
+    const folder = mkdtempSync(join(tmpdir(), 'storage-check-test-'));
+    const summary = join(folder, 'summary');
+    writeFileSync(summary, '');
+    writeFileSync(join(folder, 'recorder-errors.txt'), '');
+    writeFileSync(join(folder, 'requests.jsonl'), recording);
+    const recorder = spawn(process.execPath, ['-e', alive ? 'setTimeout(() => {}, 30_000)' : ''], { stdio: 'ignore' });
+    if (!alive) await once(recorder, 'exit');
+    const end = await run('finish.js', { ...strict, GITHUB_STEP_SUMMARY: summary, STATE_folder: folder, STATE_title: 'server', STATE_recorder: String(recorder.pid) });
+    return { ...end, summary: readFileSync(summary, 'utf8') };
+  };
+  const damaged = await finish(`${save(1)}\n${save(3)}\n{"method":"PU`, true); // the lock was taken twice, and the last line is cut short
+  const stopped = await finish(`${save(1)}\n`, false);
+  assert.deepEqual([damaged.code, stopped.code], [1, 1]);
+  assert.match(stopped.output, /The recorder stopped before the end/);
+  assert.doesNotMatch(stopped.summary, /No ignored condition/);
+});
+
+test('notices a dead recorder even when signals to it succeed', { skip: process.platform === 'win32' }, async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'storage-check-test-'));
+  const summary = join(folder, 'summary');
+  writeFileSync(summary, '');
+  writeFileSync(join(folder, 'recorder-errors.txt'), 'the reason it crashed');
+  writeFileSync(join(folder, 'requests.jsonl'), `${JSON.stringify({ method: 'PUT', host: 'h', path: '/b/a', query: [], options: [], begin: 1, status: 200, end: 2 })}\n`);
+  const { output } = await run('finish.js', {
+    NODE_OPTIONS: '--import "data:text/javascript,process.kill=()=>true"',
+    GITHUB_STEP_SUMMARY: summary, STATE_folder: folder, STATE_title: 'server', STATE_recorder: '4194304',
+  });
+  assert.match(output, /The recorder stopped before the end/);
+});
+
+test('any answer means the server is ready, and one silent try is given up', { timeout: 60_000 }, async (t) => {
+  const nobody = await freePort();
+  const redirects = http.createServer((request, response) => response.writeHead(302, { Location: `http://127.0.0.1:${nobody}/console` }).end());
+  let asked = 0;
+  const silentOnce = http.createServer((request, response) => {
+    asked += 1;
+    if (asked > 1) response.end();
+    else setTimeout(() => request.socket.destroy(), 25_000).unref();
+  });
+  t.after(() => [redirects, silentOnce].forEach((one) => { one.close(); one.closeAllConnections(); }));
+  const ready = async (one) => {
+    await once(one.listen(0, '127.0.0.1'), 'listening');
+    const from = Date.now();
+    let took;
+    await job({ INPUT_TARGET: `http://localhost:${one.address().port}` }, async () => (took = Date.now() - from)); // job() fails if start.js does
+    return took;
+  };
+  const [redirect, silent] = await Promise.allSettled([ready(redirects), ready(silentOnce)]);
+  assert.equal(redirect.status, 'fulfilled', redirect.reason?.message);
+  assert.ok(silent.value < 15_000, `took ${silent.value} ms`);
 });
