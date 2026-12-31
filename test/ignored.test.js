@@ -129,6 +129,40 @@ test('quiet about a slow request that outlasts the part we look at', () => {
   assert.deepEqual(kinds(...entries), []); // the slow one may have come last, after the delete
 });
 
+test('knows that a bucket name can be in the host', () => {
+  const at = (host) => ({ host, path: '/locks/a' });
+  const [one, two] = ['one.s3.example.com', 'two.s3.example.com'].map(at);
+  assert.deepEqual(kinds(save(1, 2, 'a', one), save(3, 4, 'b', { ...two, ...NEW })), []); // two buckets
+  assert.deepEqual(kinds(save(1, 2, 'a', one), save(3, 4, 'b', { ...one, ...NEW })), ['only-if-new']);
+  assert.deepEqual(kinds(save(1, 2, 'a', one), save(1.2, 1.4, 'a', two), save(3, 4, 'b', { ...one, ...NEW })), []); // could be the same file
+  const emptied = request('POST', 2.5, 2.6, 200, { host: one.host, path: '/', query: ['delete'] });
+  assert.deepEqual(kinds(save(1, 2, 'a', one), emptied, save(3, 4, 'b', { ...one, ...NEW })), []);
+  // Removed through another address of the same server.
+  assert.deepEqual(kinds(save(1, 2, 'a', one), request('DELETE', 2.5, 2.6, 204, { path: '/one/locks/a' }), save(3, 4, 'b', { ...one, ...NEW })), []);
+  // A file in no folder looks like a bucket.
+  const lock = { host: one.host, path: '/lock' };
+  assert.deepEqual(kinds(save(1, 2, 'a', lock), save(3, 4, 'b', { ...lock, ...NEW })), ['only-if-new']);
+  assert.deepEqual(kinds(save(1, 2, 'a', lock), request('DELETE', 2.5, 2.6, 204, lock), save(3, 4, 'b', { ...lock, ...NEW })), []);
+});
+
+test('quiet after something that may have changed every bucket', () => {
+  const changes = [
+    { path: '/moto-api/reset' },
+    { path: '/_localstack/state/reset' },
+    { path: '/' },
+    { method: 'PUT', path: '/other', query: ['replication'], begin: 0.2, end: 0.4 }, // goes on by itself
+    { method: 'DELETE', path: '/b/', options: ['x-minio-force-delete'] }, // a whole folder
+  ];
+  for (const change of changes) assert.deepEqual(kinds(save(1, 2, 'a'), request('POST', 3, 4, 200, change), save(5, 6, 'b', NEW)), [], JSON.stringify(change));
+  assert.deepEqual(kinds(save(1, 2, 'a'), request('POST', 3, 4, 200, { path: '/other', query: ['delete'] }), save(5, 6, 'b', NEW)), ['only-if-new']);
+});
+
+test('still judges a file after thousands of clean-ups', () => {
+  const cleanUps = Array.from({ length: 3000 }, (_, i) => request('POST', 10 + 2 * i, 11 + 2 * i, 200, { path: '/b', query: ['delete'] }));
+  assert.deepEqual(kinds(save(1, 2, 'x'), ...cleanUps, save(7001, 7002, 'a', NEW), save(7003, 7004, 'b', NEW)), ['only-if-new']);
+  assert.deepEqual(kinds(save(1, 2, 'x'), ...cleanUps, save(7001, 7002, 'a', NEW)), []);
+});
+
 test('stays quick when thousands of requests hit one file', () => {
   const many = Array.from({ length: 20_000 }, (_, i) => save(2 * i, 2 * i + 1, `v${i}`, i % 2 ? VERSION(`v${i - 1}`) : {}));
   const start = performance.now();

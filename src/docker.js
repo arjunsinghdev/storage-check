@@ -8,7 +8,8 @@ async function runDocker(args) {
     return await run('docker', args, { maxBuffer: 64 * 1024 * 1024 });
   } catch (error) {
     if (error.code === 'ENOENT') throw new Error('Docker is not installed here. Use a Linux runner that has it.');
-    throw new Error(error.stderr?.trim() || error.message);
+    // Not error.message: it holds the whole command, with the secret key.
+    throw new Error(error.stderr?.trim() || `docker ${args[0]} failed with exit code ${error.code}`);
   }
 }
 

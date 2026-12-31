@@ -43,7 +43,7 @@ function readServer() {
   const wrong = buckets.find((bucket) => !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket));
   if (wrong) throw new Error(`"${wrong}" can't be a bucket name. Use 3 to 63 small letters, digits, dots and dashes.`);
   return {
-    title: server.title, server, keys, buckets, port: readPort(9000),
+    title: server.title, server, keys, buckets, port: readPort(9000), madeSecret: !input('secret-key'),
     image: input('image') || server.image,
     // Random, because another job on the same machine may run the same server.
     container: `storage-check-${name}-${randomBytes(4).toString('hex')}`,

@@ -9,12 +9,14 @@ const ORDINARY = { 304: 'not changed', 404: 'not found', 412: 'condition not met
 
 const HINTS = [
   { when: ({ status, code }) => status === 501 || code === 'NotImplemented', text: "The server doesn't have this feature." },
-  { when: ({ status }) => status === 403, text: 'Usually a set-up problem: other keys or another region than the ones from this action. Fine if a test sends wrong keys on purpose.' },
-  { when: ({ code }) => code === 'NoSuchBucket', text: 'Add the bucket to the `buckets` input, or create it in your tests.' },
+  { when: ({ status }) => status === 403, text: "Usually the keys or the region in your tests aren't the server's. Fine if a test sends wrong keys on purpose." },
+  { when: ({ code }) => code === 'NoSuchBucket', text: 'Create the bucket in your job or your tests.', started: 'Add the bucket to the `buckets` input, or create it in your tests.' },
   { when: ({ code }) => code === 'ClientLeft', text: 'Your test closed the connection before the answer came.' },
+  { when: ({ code }) => code === 'JobEnded', text: 'Your tests were still waiting for the answer when the job ended.' },
   { when: ({ code }) => code === 'ServerClosed', text: 'The server closed the connection before it had answered in full. Its log may say why.' },
 ];
 
+// tested is the image of a server this action started. It's empty when the job runs its own server.
 export function makeReport({ title, tested = '', conditions = '', entries: all }) {
   const entries = all.filter((entry) => !entry.unreadable);
   const unreadable = all.length - entries.length;
@@ -25,7 +27,7 @@ export function makeReport({ title, tested = '', conditions = '', entries: all }
   if (!all.length) {
     lines.push('**Your tests sent nothing to this server, so nothing was checked.**', '',
       'They probably use another address, or were skipped. Point them at the `endpoint` output of this action.');
-    return { markdown: finish(lines), ignored, requests: 0 };
+    return { markdown: finish(lines), ignored, unreadable, requests: 0 };
   }
 
   lines.push(`${count(entries.length, 'request')}${tested && ` to \`${tested}\``}.`, '');
@@ -34,7 +36,8 @@ export function makeReport({ title, tested = '', conditions = '', entries: all }
   if (refused.rows.length) {
     lines.push('## Refused', '', '| Operation | Times | Answer | What the server said | What it means |', '|---|---|---|---|---|');
     for (const row of refused.rows.slice(0, MAX_ROWS)) {
-      lines.push(`| ${row.name} | ${row.times} | ${row.status || 'none'} ${cell(row.code)} | ${cell(row.message)} | ${HINTS.find((hint) => hint.when(row))?.text ?? ''} |`);
+      const hint = HINTS.find(({ when }) => when(row));
+      lines.push(`| ${row.name} | ${row.times} | ${row.status || 'none'} ${cell(row.code)} | ${cell(row.message)} | ${(tested && hint?.started) || hint?.text || ''} |`);
     }
     if (refused.rows.length > MAX_ROWS) lines.push('', `${refused.rows.length - MAX_ROWS} more kinds aren't shown.`);
     lines.push('');
@@ -42,7 +45,7 @@ export function makeReport({ title, tested = '', conditions = '', entries: all }
   if (!ignored.length && !refused.rows.length && !unreadable) lines.push('The server refused nothing, and no ignored condition was found.', '');
   if (refused.everyday.length) lines.push(`Everyday answers that are not listed above: ${refused.everyday.map(([status, times]) => `${ORDINARY[status]} (${status}) ${count(times, 'time')}`).join(', ')}.`, '');
   lines.push(...whatWasUsed(entries));
-  return { markdown: finish(lines), ignored, requests: all.length };
+  return { markdown: finish(lines), ignored, unreadable, requests: all.length };
 }
 
 function explainIgnored(ignored, conditions) {
@@ -51,7 +54,7 @@ function explainIgnored(ignored, conditions) {
     const cases = ignored.filter((one) => one.kind === kind);
     if (!cases.length) return;
     const [{ operation: name, bucket, key, removes }] = cases;
-    lines.push(`- **"${asked}" was ignored ${count(cases.length, 'time')}.** Example: ${code(`${bucket}/${key}`)}. ${truth} ` +
+    lines.push(`- **"${asked}" was ignored ${count(cases.length, 'time')}.** Example: ${code([bucket, key].filter(Boolean).join('/'))}. ${truth} ` +
       `So the ${name} with \`${header}\` should have been refused, but the server said yes and ${removes ? 'deleted' : 'saved'} the file.`);
   };
   explain('only-if-new', "Only if the file doesn't exist", 'If-None-Match: *', 'The file was already there.');

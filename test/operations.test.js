@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { locate, operation } from '../src/operations.js';
+import { locate, operation, place } from '../src/operations.js';
 
 const name = (method, address, options = []) => {
   const [path, query = ''] = address.split('?');
@@ -34,6 +34,18 @@ test('names the S3 operation', () => {
   for (const [method, address, expected] of cases) assert.equal(name(method, address), expected, `${method} ${address}`);
   assert.equal(name('PUT', '/b/a', ['x-amz-copy-source']), 'CopyObject');
   assert.equal(name('PUT', '/b/a?partNumber=1&uploadId=x', ['x-amz-copy-source']), 'UploadPartCopy');
+});
+
+test('recognises what it does not know', () => {
+  assert.equal(name('POST', '/moto-api/reset'), 'POST object');
+  assert.equal(name('PUT', '/b/a?lifecycle'), 'PUT object');
+  assert.equal(operation({ method: 'PUT', host: 'b.example.com', path: '/file', query: [], options: [], etag: '"a"' }), 'PutObject');
+});
+
+test('compares only addresses that mean the same', () => {
+  for (const host of ['127.0.0.1:9100', '[::1]:9100', '[::ffff:127.0.0.1]', 'localhost', 'storage:9000', '']) assert.equal(place({ host }), '', host);
+  assert.equal(place({ host: 'One.s3.example.com:9100' }), 'one.s3.example.com');
+  assert.equal(place({ host: '127.0.0.1.nip.io' }), '127.0.0.1.nip.io');
 });
 
 test('finds the same file however the address is written', () => {

@@ -15,6 +15,8 @@ export class MessageReader {
   #lineLength = 0;
   #head = [];
   #left = 0; // bytes of the body, or of this chunk, still to come
+  #untouched = false; // the head said a body follows, but nothing of it has come yet
+  #optional = false; // the body may never come
 
   // firstLine is what a message has to start with.
   // onHead gets the lines of the head and returns the length of the body: a number, 'chunked' or 'until close'.
@@ -26,7 +28,9 @@ export class MessageReader {
   }
 
   read(bytes) {
+    if (this.#optional && bytes.length) this.#skipMissingBody(bytes);
     while (bytes.length) {
+      this.#untouched = false;
       if (this.#next === 'body' || this.#next === 'chunk') bytes = this.#readBody(bytes);
       else if (this.#next === 'until close') {
         this.#onBody(bytes);
@@ -35,8 +39,25 @@ export class MessageReader {
     }
   }
 
-  get insideHead() {
-    return this.#next === 'headers' || (this.#next === 'first line' && this.#lineLength > 0);
+  // The other side already has its answer, so it may leave the body out and send the next message.
+  bodyMayBeMissing() {
+    this.#optional = this.#untouched;
+  }
+
+  #skipMissingBody(bytes) {
+    this.#optional = false;
+    const start = bytes.subarray(0, 12).toString('latin1');
+    if (/^[A-Z]{3,9} [/h]/.test(start)) this.#finish();
+    else if (bytes.length < 12 && /^[A-Z]+ ?$/.test(start)) throw new Error("Can't tell a file from the next request");
+  }
+
+  // The answer has no length: it goes on until the connection closes.
+  get untilClose() {
+    return this.#next === 'until close';
+  }
+
+  get insideFirstLine() {
+    return this.#next === 'first line' && this.#lineLength > 0;
   }
 
   // The connection closed, which is how some answers end.
@@ -91,6 +112,7 @@ export class MessageReader {
   }
 
   #startBody(length) {
+    this.#untouched = true;
     if (length === 'chunked') this.#next = 'chunk size';
     else if (length === 'until close') this.#next = 'until close';
     else if (length > 0) {
@@ -101,6 +123,7 @@ export class MessageReader {
 
   #finish() {
     this.#next = 'first line';
+    this.#untouched = false;
     this.#onEnd();
   }
 }

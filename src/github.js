@@ -16,6 +16,10 @@ function append(file, name, value) {
   appendFileSync(process.env[file], `${name}<<${end}\n${value}\n${end}\n`);
 }
 
+// Text from elsewhere stays on one line, so none of it can start a line and be read as a command to the runner.
+export const log = (text) => console.log(text.replaceAll(/[\r\n]+/g, ' '));
+export const hideInLogs = (secret) => console.log(`::add-mask::${secret}`);
+
 // kind is "warning" or "error". It shows up at the top of the run's page.
 export function annotate(kind, title, message) {
   const safe = (text) => text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');

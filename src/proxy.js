@@ -10,10 +10,12 @@ export function createProxy(server, record) {
   // Comparing these numbers shows which requests overlapped, and clocks can't disagree.
   let time = 0;
   const tick = () => ++time;
+  const open = new Set();
 
-  return net.createServer({ allowHalfOpen: true, noDelay: true }, (client) => {
+  const proxy = net.createServer({ allowHalfOpen: true, noDelay: true }, (client) => {
     const storage = new PatientSocket({ allowHalfOpen: true });
     const conversation = new Conversation(tick, record);
+    open.add(conversation);
 
     // Read the copy before passing it on, so a request is noted before the server can act on it.
     client.on('data', (bytes) => conversation.asked(bytes));
@@ -21,21 +23,32 @@ export function createProxy(server, record) {
     client.pipe(storage);
     storage.pipe(client);
 
-    let clientLeft = false;
-    client.on('end', () => (clientLeft = true));
+    let first; // who stopped first
+    let ended = false; // the server finished normally
+    client.on('end', () => (first ??= 'ClientLeft'));
+    client.on('error', () => {}); // followed by 'close'
     client.on('close', () => {
-      clientLeft = true;
+      first ??= 'ClientLeft';
       storage.destroy();
     });
-    storage.on('end', () => conversation.serverEnded());
+    storage.on('end', () => {
+      first ??= 'ServerClosed';
+      ended = true;
+      conversation.serverEnded();
+    });
+    storage.on('error', () => (first ??= 'ServerClosed')); // followed by 'close'
     storage.on('close', () => {
-      conversation.close(clientLeft ? 'ClientLeft' : 'ServerClosed');
-      client.end();
+      conversation.close(first ?? 'ServerClosed');
+      open.delete(conversation);
+      // A cut answer without a length would look complete if we closed normally.
+      if (!ended && conversation.endsWithConnection && !client.destroyed) client.write('', () => client.resetAndDestroy());
+      else client.end();
       client.resume(); // the test may still be sending: take the rest, so it gets to read the answer
     });
-    client.on('error', () => {}); // both are followed by 'close' above
-    storage.on('error', () => {});
 
     storage.connect({ ...server, noDelay: true });
   });
+  // Notes the requests that are still waiting. The server may have carried them out.
+  proxy.finish = () => open.forEach((conversation) => conversation.close('JobEnded'));
+  return proxy;
 }
