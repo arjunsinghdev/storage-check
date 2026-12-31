@@ -42,7 +42,9 @@ def writer(which):
 def read():
     if KIND == "delta":
         import deltalake
-        return deltalake.DeltaTable(ADDRESS, storage_options=OPTIONS).to_pyarrow_table(engine="datafusion")["number"].to_pylist()
+        table = deltalake.DeltaTable(ADDRESS, storage_options=OPTIONS)
+        print(f"the table is at version {table.version()}; every save makes a new version")
+        return table.to_pyarrow_table(engine="datafusion")["number"].to_pylist()
     import lance
     return lance.dataset(ADDRESS, storage_options=OPTIONS).to_table()["number"].to_pylist()
 
@@ -59,4 +61,4 @@ if __name__ == "__main__":
     for error in sorted(set(errors))[:5]:
         print("refused:", error)
     print(f"RESULT {KIND}: {len(saved)} rows reported as saved, {len(errors)} refused, {len(lost)} lost", flush=True)
-    os._exit(0)  # deltalake 1.7.0 sometimes crashes while Python shuts down, after all the work is done
+    os._exit(0)  # deltalake sometimes crashes while Python shuts down, after all the work is done
