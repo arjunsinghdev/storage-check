@@ -17,15 +17,17 @@ const HINTS = [
 ];
 
 // tested is the image of a server this action started. It's empty when the job runs its own server.
-export function makeReport({ title, tested = '', conditions = '', entries: all }) {
+// incomplete: some requests are missing, because the recorder crashed or the disk was full.
+export function makeReport({ title, tested = '', conditions = '', entries: all, incomplete = false }) {
   const entries = all.filter((entry) => !entry.unreadable);
   const unreadable = all.length - entries.length;
   // A missing request could be the delete that explains everything, so then nothing is judged.
-  const ignored = unreadable ? [] : findIgnoredConditions(entries);
+  const ignored = unreadable || incomplete ? [] : findIgnoredConditions(entries);
   const refused = groupRefusals(entries);
   const lines = [`# Storage check: ${title}`, ''];
+  if (incomplete) lines.push("**Some requests are missing from the recording, so this report is not complete and ignored conditions weren't checked.** The recorder stopped early, or the disk was full.", '');
   if (!all.length) {
-    lines.push('**Your tests sent nothing to this server, so nothing was checked.**', '',
+    if (!incomplete) lines.push('**Your tests sent nothing to this server, so nothing was checked.**', '',
       'They probably use another address, or were skipped. Point them at the `endpoint` output of this action.');
     return { markdown: finish(lines), ignored, unreadable, requests: 0 };
   }
@@ -42,7 +44,7 @@ export function makeReport({ title, tested = '', conditions = '', entries: all }
     if (refused.rows.length > MAX_ROWS) lines.push('', `${refused.rows.length - MAX_ROWS} more kinds aren't shown.`);
     lines.push('');
   }
-  if (!ignored.length && !unreadable) lines.push(nothingIgnored(entries), '');
+  if (!ignored.length && !unreadable && !incomplete) lines.push(nothingIgnored(entries), '');
   if (refused.everyday.length) lines.push(`Everyday answers that are not listed above: ${refused.everyday.map(([status, times]) => `${ORDINARY[status]} (${status}) ${count(times, 'time')}`).join(', ')}.`, '');
   lines.push(...whatWasUsed(entries));
   return { markdown: finish(lines), ignored, unreadable, requests: all.length };
@@ -67,7 +69,8 @@ function explainIgnored(ignored, conditions) {
 function nothingIgnored(entries) {
   const asked = entries.filter((entry) => ['PUT', 'POST', 'DELETE'].includes(entry.method) && (entry['if-none-match'] || entry['if-match']));
   const kept = asked.filter(({ status }) => status === 412).length;
-  const found = '**No ignored condition was found.**';
+  const byItself = entries.some(({ method, status, query }) => method === 'PUT' && status < 300 && (query.includes('lifecycle') || query.includes('replication')));
+  const found = `**No ignored condition was found.**${byItself ? ' Your tests set a lifecycle or replication rule. After that the server may change files by itself, so files under such a rule were not judged.' : ''}`;
   if (!asked.length) return `${found} But no request asked for one, such as "save this only if the file doesn't exist", so locks weren't tested.`;
   if (!kept) return `${found} But the server never had to say no: in ${count(asked.length, 'request')} with a condition, none was refused for it. To test a lock, let two programs try to take it.`;
   return `${found} The server said no ${count(kept, 'time')} because a condition wasn't met, which is what a lock needs.`;

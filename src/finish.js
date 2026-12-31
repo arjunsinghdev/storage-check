@@ -1,5 +1,5 @@
 // Runs at the end of the job, even when the tests failed: writes the report, then removes the server.
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { containerLogs, docker } from './docker.js';
@@ -8,14 +8,23 @@ import { makeReport } from './report.js';
 
 const folder = savedState('folder');
 const container = savedState('container');
+const recording = join(folder, 'requests.jsonl');
 const recorder = Number(savedState('recorder')); // empty if the start failed, and then there is nothing to report
+const LAST_LINE = '{"finished":true}\n'; // see recorder.js
+
+// A job that relies on the check must not pass when nothing could be judged. Other jobs only get a warning.
+const strict = input('fail-on-ignored').toLowerCase() === 'true';
+const problem = (title, text) => {
+  annotate(strict ? 'error' : 'warning', title, text);
+  if (strict) process.exitCode = 1;
+};
 
 if (recorder) {
-  await stopRecorder();
+  const complete = await stopRecorder();
   try {
-    report();
+    report(complete);
   } catch (error) {
-    annotate('warning', 'Storage check could not write its report', error.message); // not a reason to fail your tests
+    problem('Storage check could not write its report', error.message);
   }
 }
 if (container) {
@@ -23,39 +32,56 @@ if (container) {
   await docker('rm', '--force', '--volumes', container).catch((error) => log(`Couldn't remove the server: ${error.message}`));
 }
 
+// True if everything was written down. The recorder may have ended long ago, and inside a container an ended
+// process can still look alive, so only its last line counts.
 async function stopRecorder() {
   try {
     process.kill(recorder);
+    if (process.platform === 'win32') return true; // Windows ends it at once, without a last line. Only for trying things out
+    for (let left = 30; left; left--) {
+      if (lastLine() === LAST_LINE) return true;
+      await wait(100);
+    }
   } catch {
-    const errors = readFileSync(join(folder, 'recorder-errors.txt'), 'utf8').slice(-2000);
-    annotate('error', 'The recorder stopped before the end', `Your tests could not reach the server after that, and the report is not complete. ${errors}`);
+    // It isn't there any more.
   }
-  // It writes down what is still waiting, then ends. Usually that takes a few milliseconds.
-  for (let left = 30; left && isRunning(recorder); left--) await wait(100);
+  const errors = readFileSync(join(folder, 'recorder-errors.txt'), 'utf8').slice(-2000);
+  annotate('error', 'The recorder stopped before the end', `Your tests could not reach the server after that, and the report is not complete. ${errors}`);
+  return false;
 }
 
-function isRunning(id) {
-  try {
-    return process.kill(id, 0); // 0 only asks
-  } catch {
-    return false;
-  }
+function lastLine() {
+  const file = openSync(recording, 'r');
+  const end = Buffer.alloc(LAST_LINE.length);
+  readSync(file, end, 0, end.length, Math.max(0, fstatSync(file).size - end.length));
+  closeSync(file);
+  return end.toString();
 }
 
-function report() {
+function readRecording() {
+  if (!existsSync(recording)) return [];
+  return readFileSync(recording, 'utf8').split('\n').filter(Boolean).map((line) => {
+    try {
+      return JSON.parse(line);
+    } catch {
+      return { lost: true }; // cut in half, for example when the disk was full
+    }
+  });
+}
+
+function report(complete) {
   const title = savedState('title');
-  const file = join(folder, 'requests.jsonl');
-  const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+  const lines = readRecording();
+  const entries = lines.filter((line) => !line.lost && !line.finished);
+  const incomplete = !complete || lines.some((line) => line.lost);
   const { markdown, ignored, requests, unreadable } = makeReport({
-    title, tested: savedState('tested'), conditions: savedState('conditions'), entries: lines.map((line) => JSON.parse(line)),
+    title, tested: savedState('tested'), conditions: savedState('conditions'), entries, incomplete,
   });
   writeSummary(markdown);
   logGroup('Report', markdown);
 
-  if (!requests) annotate('warning', `${title} was not tested`, 'Your tests sent nothing to it. They probably use another address.');
-  const kind = input('fail-on-ignored').toLowerCase() === 'true' ? 'error' : 'warning';
-  if (ignored.length) annotate(kind, `${title} ignored a condition`, 'A request that should have been refused was accepted. See the storage check report on this page.');
-  // Then nothing was judged, and a job that relies on the check must not pass.
-  if (unreadable) annotate(kind, 'Ignored conditions were not checked', `${unreadable} of the connections could not be read. Only plain HTTP/1.1 is understood. See the storage check report on this page.`);
-  if (kind === 'error' && (ignored.length || unreadable)) process.exitCode = 1;
+  if (ignored.length) problem(`${title} ignored a condition`, 'A request that should have been refused was accepted. See the storage check report on this page.');
+  if (incomplete) problem('Ignored conditions were not checked', 'Some requests are missing from the recording. See the storage check report on this page.');
+  else if (!requests) problem(`${title} was not tested`, 'Your tests sent nothing to it. They probably use another address.');
+  if (unreadable) problem('Ignored conditions were not checked', `${unreadable} of the connections could not be read. Only plain HTTP/1.1 is understood. See the storage check report on this page.`);
 }

@@ -2,6 +2,7 @@
 //
 // An entry never holds file contents, secret keys or signatures. It holds the address without its
 // values, the names of the x-amz headers, the two conditions, and the server's error message.
+import { createHash } from 'node:crypto';
 import { MessageReader } from './message-reader.js';
 
 const LONGEST_ANSWER = 8192;
@@ -135,9 +136,10 @@ function bodyLength(headers) {
 function describe(method, address, headers) {
   const [path, ...rest] = address.split('?');
   const entry = { method, host: headers.host ?? '', path, query: [], options: [] };
-  for (const name of new URLSearchParams(rest.join('?')).keys()) {
+  for (const [name, value] of new URLSearchParams(rest.join('?'))) {
     // X-Amz-... in the address is a signature, not a feature.
     if (!/^x-amz-/i.test(name)) entry.query.push(name);
+    if (name === 'uploadId') entry.upload = shortCode(value);
   }
   for (const name of Object.keys(headers)) {
     if (name.startsWith('x-amz-') || name === 'range' || name === 'x-minio-force-delete') entry.options.push(name);
@@ -151,13 +153,16 @@ function describe(method, address, headers) {
 // Errors explain themselves in the body. Copies and multipart uploads can also
 // answer 200 with an error inside, and they put the new ETag in the body.
 function bodyIsUseful({ status, method, options = [], query = [] }) {
-  return status >= 400 || options.includes('x-amz-copy-source') || (method === 'POST' && query.includes('uploadId'));
+  return status >= 400 || options.includes('x-amz-copy-source') || (method === 'POST' && (query.includes('uploadId') || query.includes('uploads')));
 }
 
 function readBody(body) {
   const tag = (name) => plainText(body.match(new RegExp(`<${name}>([^<]*)</${name}>`))?.[1]);
   if (body.includes('<Error')) return { code: tag('Code') ?? 'Error', message: tag('Message')?.slice(0, 300) };
-  return tag('ETag') ? { etag: tag('ETag') } : {};
+  return { ...(tag('ETag') && { etag: tag('ETag') }), ...(tag('UploadId') && { upload: shortCode(tag('UploadId')) }) };
 }
+
+// Enough to see which requests belong to the same multipart upload, without writing down its ID.
+const shortCode = (id) => createHash('sha256').update(id).digest('base64url').slice(0, 12);
 
 const plainText = (xml) => xml?.replaceAll(/&(?:quot|#34|#x22);/gi, '"').replaceAll('&apos;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
