@@ -4,15 +4,15 @@ import { operation } from './operations.js';
 
 const MAX_ROWS = 40;
 
-// Answers a healthy test suite gets all the time: not changed, not found, condition not met.
-const ORDINARY = [304, 404, 412];
+// Answers a healthy test suite gets all the time.
+const ORDINARY = { 304: 'not changed', 404: 'not found', 412: 'condition not met', 416: 'past the end of the file' };
 
 const HINTS = [
   { when: ({ status, code }) => status === 501 || status === 405 || code === 'NotImplemented', text: "The server doesn't have this feature." },
   { when: ({ status }) => status === 403, text: 'Usually a set-up problem: other keys or another region than the ones from this action. Fine if a test sends wrong keys on purpose.' },
   { when: ({ code }) => code === 'NoSuchBucket', text: 'Add the bucket to the `buckets` input, or create it in your tests.' },
   { when: ({ code }) => code === 'ClientLeft', text: 'Your test closed the connection before the answer came.' },
-  { when: ({ status }) => status === 0, text: 'The server closed the connection without an answer. Look at its log below the report step.' },
+  { when: ({ status }) => status === 0, text: 'The server cut the connection without an answer. Its log is at the end of this job.' },
 ];
 
 export function makeReport({ title, image, conditions = '', entries }) {
@@ -36,7 +36,7 @@ export function makeReport({ title, image, conditions = '', entries }) {
     lines.push('');
   }
   if (!ignored.length && !refused.rows.length) lines.push('The server refused nothing, and no ignored condition was found.', '');
-  if (refused.ordinary) lines.push(`${count(refused.ordinary, 'request')} got an everyday "no": not found (404), not changed (304) or condition not met (412).`, '');
+  if (refused.ordinary) lines.push(`${count(refused.ordinary, 'request')} got an everyday "no": ${Object.entries(ORDINARY).map(([status, text]) => `${text} (${status})`).join(', ')}.`, '');
   lines.push(...whatWasUsed(entries));
   return { markdown: finish(lines), ignored, requests: entries.length };
 }
@@ -62,7 +62,7 @@ function groupRefusals(entries) {
   for (const entry of entries) {
     const { status, code = '', message = '' } = entry;
     if (status >= 200 && status < 400 && status !== 304 && !code) continue;
-    if (ORDINARY.includes(status) && code !== 'NoSuchBucket') {
+    if (status in ORDINARY && code !== 'NoSuchBucket') {
       ordinary += 1;
       continue;
     }

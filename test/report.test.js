@@ -22,9 +22,9 @@ test('explains an ignored condition', () => {
 
 test('groups refusals and leaves everyday answers out', () => {
   const refusal = entry('PUT', 501, { query: ['tagging'], code: 'NotImplemented', message: 'no tags' });
-  const { markdown } = makeReport({ ...server, entries: [refusal, refusal, entry('GET', 404), entry('PUT', 412), entry('GET', 304), entry('GET', 200)] });
+  const { markdown } = makeReport({ ...server, entries: [refusal, refusal, entry('GET', 404), entry('PUT', 412), entry('GET', 304), entry('GET', 416), entry('GET', 200)] });
   assert.match(markdown, /\| PutObjectTagging \| 2 \| 501 NotImplemented \| no tags \| The server doesn't have this feature\. \|/);
-  assert.match(markdown, /3 requests got an everyday "no"/);
+  assert.match(markdown, /4 requests got an everyday "no"/);
   assert.equal(markdown.match(/^\| (?!Operation)/gm).length, 1);
 });
 

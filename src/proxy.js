@@ -2,6 +2,7 @@
 // It passes every request on unchanged, so signatures stay valid, and writes one line of JSON about each.
 // File contents, keys and signatures are never recorded.
 import http from 'node:http';
+import { PatientAgent } from './patient-socket.js';
 
 // These describe one connection, not the request, so each side sets its own.
 const CONNECTION_HEADERS = ['connection', 'keep-alive', 'proxy-connection'];
@@ -11,7 +12,7 @@ const KEPT_VALUES = ['if-match', 'if-none-match'];
 const MAX_BODY = 4096;
 
 export function createProxy(server, record) {
-  const agent = new http.Agent({ keepAlive: true });
+  const agent = new PatientAgent({ keepAlive: true });
   // Goes up by one each time a request arrives or an answer comes back.
   // Comparing these numbers shows which requests overlapped, and clocks can't disagree.
   let clock = 0;

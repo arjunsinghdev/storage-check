@@ -214,3 +214,29 @@ test('a server that cuts the connection during an upload does not hang the test'
   await saved(entries);
   assert.equal(entries[0].status, 0);
 });
+
+// Windows throws the answer away together with the connection, so this only works on Linux and Mac.
+test('a refusal gets through even when the server then cuts the connection', { skip: process.platform === 'win32', timeout: 20_000 }, async () => {
+  const refuse = 'HTTP/1.1 412 Precondition Failed\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno';
+  const server = net.createServer((socket) => {
+    socket.on('error', () => {});
+    socket.once('data', () => {
+      socket.pause();
+      socket.write(refuse, () => socket.destroy()); // most of the upload is still unread
+    });
+  });
+  const entries = [];
+  const port = await listen(createProxy({ host: '127.0.0.1', port: await listen(server) }, (entry) => entries.push(entry)));
+  const file = randomBytes(20 * 1024 * 1024);
+  for (let i = 1; i <= 20; i++) {
+    const socket = net.connect(port, '127.0.0.1');
+    let answer = '';
+    socket.on('error', () => {}).on('data', (chunk) => (answer += chunk));
+    socket.write(`PUT /b/a HTTP/1.1\r\nHost: x\r\nContent-Length: ${file.length}\r\nConnection: close\r\n\r\n`);
+    socket.write(file);
+    await new Promise((done) => socket.on('close', done));
+    assert.match(answer, /^HTTP\/1.1 412/, `try ${i}`);
+    await saved(entries, i);
+    assert.equal(entries.at(-1).status, 412);
+  }
+});
