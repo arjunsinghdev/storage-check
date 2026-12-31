@@ -1,0 +1,48 @@
+name: Locks in real tools
+# Tools that many people use rely on "save this only if it doesn't exist yet". Does that hold on each server?
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**'] # not for version tags
+    paths: ['.github/workflows/locks.yml', 'test/tools/**']
+permissions:
+  contents: read
+jobs:
+  locks:
+    name: ${{ matrix.tool }} on ${{ matrix.server }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [tofu, terraform, delta, lance]
+        server: [garage, seaweedfs, rustfs, versitygw, minio]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # The published version, used the way any other project would
+      - uses: arjunsinghdev/storage-check@v0
+        with:
+          server: ${{ matrix.server }}
+          buckets: work
+      - if: matrix.tool == 'tofu'
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_wrapper: false
+      - if: matrix.tool == 'terraform'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - if: matrix.tool == 'tofu' || matrix.tool == 'terraform'
+        run: bash test/tools/terraform.sh "$TOOL" work
+        env:
+          TOOL: ${{ matrix.tool }}
+      - if: matrix.tool == 'delta' || matrix.tool == 'lance'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --quiet pyarrow "$PACKAGE"
+          "$RUNNER_TEMP/python/bin/python" test/tools/tables.py "$TOOL" work
+        env:
+          TOOL: ${{ matrix.tool }}
+          PACKAGE: ${{ matrix.tool == 'delta' && 'deltalake' || 'pylance' }}

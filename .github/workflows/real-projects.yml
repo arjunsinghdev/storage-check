@@ -4,6 +4,7 @@ name: Real projects
 on:
   workflow_dispatch:
   push:
+    branches: ['**'] # not for version tags
     paths: ['.github/workflows/real-projects.yml']
 permissions:
   contents: read
