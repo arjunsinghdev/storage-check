@@ -136,3 +136,7 @@ It's plain JavaScript with no dependencies.
 ## Working on it
 
 Run the unit tests with `npm test`. Nothing needs installing. Every pull request also runs [a test with the AWS command line](test/real-server.sh) on all five servers.
+
+## License
+
+[MIT](LICENSE)

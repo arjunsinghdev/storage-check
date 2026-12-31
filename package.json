@@ -2,7 +2,8 @@
   "name": "storage-check",
   "version": "0.1.0",
   "private": true,
-  "description": "Run your own storage tests on real S3-style servers, and see what each one refused or ignored",
+  "description": "Find out when S3-style storage says yes to your tests and does something else",
+  "license": "MIT",
   "type": "module",
   "engines": { "node": ">=22" },
   "scripts": { "test": "node --test" }
