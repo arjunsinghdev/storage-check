@@ -323,12 +323,24 @@ test('confirming a finished upload again through another host name is not a seco
   assert.deepEqual(kinds(start, finish(3, one), save(5, 6, 'x', two), finish(7, two)), []);
 });
 
-test('only-if-unchanged: reports a file that was not there a moment ago', () => {
-  const look = request('HEAD', 1, 2, 404);
-  assert.deepEqual(kinds(look, save(3, 4, 'b', VERSION('a'))), ['only-if-unchanged']);
-  assert.deepEqual(kinds(look, save(3, 4, 'a'), save(5, 6, 'b', VERSION('a'))), []);
-  assert.deepEqual(kinds(look, request('PUT', 3, undefined, 0), save(5, 6, 'b', VERSION('a'))), []); // no answer, but it may have worked
-  assert.deepEqual(kinds(look, request('DELETE', 3, 4, 204, { query: ['versionId'] }), save(5, 6, 'b', VERSION('a'))), []); // an older version is back
+test('the condition of an upload still counts after the same upload was finished again without one', () => {
+  const at = { query: ['uploadId'], upload: 'u1', etag: '"m-1"' };
+  const start = request('POST', 3, 4, 200, { query: ['uploads'], upload: 'u1' });
+  assert.deepEqual(kinds(save(1, 2, 'a'), start, request('POST', 5, 6, 200, { ...at, ...NEW }), request('POST', 7, 8, 200, at)), ['only-if-new']);
+  assert.deepEqual(kinds(save(1, 2, 'a'), start, request('POST', 5, 8, 200, { ...at, ...NEW }), request('POST', 6, 7, 200, at)), []); // the second may have been first
+});
+
+test('quiet when a read shows that someone changed the file without going through the recorder', () => {
+  const read = (begin, etag) => request('GET', begin, begin + 1, 200, { etag: `"${etag}"` });
+  assert.deepEqual(kinds(save(1, 2, 'a'), read(3, 'x'), save(5, 6, 'b', VERSION('x'))), []);
+  assert.deepEqual(kinds(save(1, 2, 'a'), request('DELETE', 3, 4, 204), read(5, 'x'), save(7, 8, 'b', VERSION('x'))), []);
+  assert.deepEqual(kinds(save(1, 2, 'b', VERSION('x')), read(3, 'x'), save(5, 6, 'c', VERSION('x'))), []);
+  assert.deepEqual(kinds(request('HEAD', 1, 2, 404), read(3, 'x'), save(5, 6, 'b', VERSION('x'))), []);
+  assert.deepEqual(kinds(request('DELETE', 2, 3, 204, VERSION('x')), read(4, 'x'), save(1, 6, 'b', VERSION('x'))), []); // the save started first, but came last
+  // Most programs read the version first. That was before the other save, or may have been.
+  assert.deepEqual(kinds(read(1, 'x'), save(3, 4, 'a'), save(5, 6, 'b', VERSION('x'))), ['only-if-unchanged']);
+  assert.deepEqual(kinds(read(2, 'x'), save(1, 4, 'a'), save(5, 6, 'b', VERSION('x'))), ['only-if-unchanged']);
+  assert.deepEqual(kinds(save(1, 2, 'a'), read(7, 'x'), save(3, 4, 'b', VERSION('x'))), ['only-if-unchanged']); // the read came later
 });
 
 test('an old version that is not there says nothing about the file', () => {

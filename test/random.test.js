@@ -36,10 +36,12 @@ function history(seed, keepsRules) {
   let versions = chance(0.3) ? [{ tag: 'a', time: -1 }] : []; // oldest first. One without a tag says "deleted"
   let changed = -1;
   const uploads = [];
+  let quietSince = 0; // when everything so far had been answered
 
   return plan.map(({ begin, end, at }) => {
     const entry = { method: 'PUT', host: 'h', path: '/b/file', query: [], options: [], begin, end, status: 200 };
     const now = versions.at(-1)?.tag;
+    let seenNews = false;
     const change = (tag, time = at) => {
       if (keepsVersions) versions = [...versions, { tag, time }].sort((a, b) => a.time - b.time);
       else if (time >= changed || time === at) versions = tag ? [{ tag, time }] : [];
@@ -74,7 +76,14 @@ function history(seed, keepsRules) {
         Object.assign(entry, { method: 'POST', path: '/b', query: ['delete'] });
         return () => chance(0.7) && change();
       },
-      read: () => void Object.assign(entry, { method: 'GET' }, now ? { etag: `"${now}"` } : { status: 404 }),
+      read: (tag = now) => void Object.assign(entry, { method: 'GET' }, tag ? { etag: `"${tag}"` } : { status: 404 }),
+      // Another program changed the file without going through the recorder, and then this read shows it.
+      readNews: () => {
+        if (uploads.length || begin < quietSince) return kinds.read();
+        change(pick([...TAGS, undefined]));
+        seenNews = true;
+        kinds.read(versions.at(-1)?.tag ?? null);
+      },
       readOldVersion: () => void Object.assign(entry, { method: 'GET', query: ['versionId'], status: 404 }),
       startUpload: () => {
         const upload = { id: `u${uploads.length}`, at, ready: end, tag: pick(TAGS) };
@@ -95,12 +104,13 @@ function history(seed, keepsRules) {
         };
       },
     };
-    const act = pick([kinds.save, kinds.save, kinds.save, kinds.delete, kinds.read, kinds.readOldVersion, kinds.startUpload, kinds.finishUpload, kinds.finishUpload, kinds.deleteMany, ...(keepsVersions ? [kinds.deleteVersion] : [])])();
+    const act = pick([kinds.save, kinds.save, kinds.save, kinds.delete, kinds.read, kinds.readNews, kinds.readOldVersion, kinds.startUpload, kinds.finishUpload, kinds.finishUpload, kinds.deleteMany, ...(keepsVersions ? [kinds.deleteVersion] : [])])();
 
     // Some answers get lost or are errors. The server may have done the work all the same.
-    const trouble = entry.query[0] !== 'uploads' && chance(0.12);
+    const trouble = entry.query[0] !== 'uploads' && !seenNews && chance(0.12);
     if (!trouble || chance(0.5)) act?.();
     if (trouble) Object.assign(entry, chance(0.5) ? { status: 0, end: undefined, code: 'ClientLeft' } : { status: 500, code: 'InternalError' }, { etag: undefined });
+    quietSince = Math.max(quietSince, end);
     return entry;
   });
 }

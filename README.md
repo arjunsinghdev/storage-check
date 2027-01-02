@@ -160,7 +160,7 @@ It's plain JavaScript with no dependencies.
 
 - It proves ignored `If-None-Match: *` and `If-Match` conditions on requests that save, copy or delete a file. Conditions on reads, `If-Match: *` and requests with a `versionId` aren't checked. Other silent differences aren't detected yet.
 - It only sees what your tests send. "Nothing found" doesn't prove the server is safe.
-- It must see all changes. If something else deletes files behind its back, a report can be wrong.
+- It must see all changes. If something else changes or deletes a file behind its back, a report can be wrong, unless your tests read that file before they save to it.
 - If a test changes one file more than 1000 times, only the first 1000 changes are judged.
 - Files under a lifecycle or replication rule aren't judged after the rule is set, because the server may then change them by itself.
 - Plain HTTP only, on Linux runners. `server` also needs Docker and doesn't work inside a job that uses `container:`.
