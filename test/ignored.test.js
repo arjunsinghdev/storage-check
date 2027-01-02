@@ -164,11 +164,17 @@ test('still judges a file after thousands of clean-ups', () => {
   assert.deepEqual(kinds(save(1, 2, 'x'), ...cleanUps, save(7001, 7002, 'a', NEW)), []);
 });
 
+// Processor time, not the clock, so that other programs on a busy computer don't count.
+function milliseconds(action) {
+  const before = process.cpuUsage();
+  action();
+  const { user, system } = process.cpuUsage(before);
+  return (user + system) / 1000;
+}
+
 test('stays quick when thousands of requests hit one file', () => {
   const many = Array.from({ length: 20_000 }, (_, i) => save(2 * i, 2 * i + 1, `v${i}`, i % 2 ? VERSION(`v${i - 1}`) : {}));
-  const start = performance.now();
-  assert.deepEqual(kinds(...many), []);
-  assert.ok(performance.now() - start < 3000);
+  assert.ok(milliseconds(() => assert.deepEqual(kinds(...many), [])) < 3000);
 });
 
 test('stays small when a bucket is emptied after every test', () => {
@@ -177,9 +183,7 @@ test('stays small when a bucket is emptied after every test', () => {
     for (let i = 0; i < 30; i++) entries.push(save(entries.length, entries.length + 0.5, 'a', { path: `/b/${round}/${i}` }));
     entries.push(request('POST', entries.length, entries.length + 0.5, 200, { path: '/b', query: ['delete'] }));
   }
-  const start = performance.now();
-  assert.deepEqual(kinds(...entries.slice(0, 1), ...entries.slice(1, 60_000)), []);
-  assert.ok(performance.now() - start < 3000);
+  assert.ok(milliseconds(() => assert.deepEqual(kinds(...entries.slice(0, 60_000)), [])) < 3000);
 });
 
 // Sends real bytes through the recorder's reader. steps are [method, address, headers, body of the answer].

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
+import { log } from '../src/github.js';
 import { readInputs } from '../src/inputs.js';
 import { servers } from '../src/servers.js';
 import { signedHeaders } from '../src/sign.js';
@@ -63,4 +64,10 @@ test('signs a request the same way as another implementation', () => {
     body: 'ready', now: new Date('2026-12-31T09:30:00.123Z'),
   });
   assert.equal(authorization, 'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261231/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=598203ff53ebe9e43c2fdcafee120eb9d535d477875072caa111588c8a343b47');
+});
+
+test('a message from elsewhere cannot give the runner a command', (t) => {
+  const { mock } = t.mock.method(console, 'log', () => {});
+  log('denied:\n::add-mask::a ##[add-mask]a');
+  assert.deepEqual(mock.calls[0].arguments, ['denied: ::add-mask::a # #[add-mask]a']);
 });

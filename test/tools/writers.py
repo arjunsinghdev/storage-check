@@ -1,4 +1,4 @@
-"""Several programs save to one Icechunk repository or one SlateDB database at the same time.
+"""Several writers save to one Icechunk repository or one SlateDB database.
 Everything that was reported as saved should still be there. An honest "no" is fine.
 Usage: writers.py icechunk|slatedb BUCKET"""
 import asyncio

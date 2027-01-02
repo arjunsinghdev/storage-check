@@ -8,7 +8,7 @@ This GitHub Action watches the requests your own tests send. It reports when the
 
 ## What it has found
 
-Six well-known tools, each used by several programs at once, on five servers. [See the run](https://github.com/arjunsinghdev/storage-check/actions/runs/53031104222), or [the tests](test/tools).
+Six well-known tools, each with two or more writers on the same data, on five servers. [See the run](https://github.com/arjunsinghdev/storage-check/actions/runs/53031104222), or [the tests](test/tools).
 
 | Tool | Garage 2.6.0 | SeaweedFS, RustFS, Versity Gateway, MinIO |
 |---|---|---|
@@ -27,6 +27,7 @@ In each case the report named the cause and the file. Garage says openly that it
 Add one step after your server has started. Your tests then talk to port 9100, and everything is passed on.
 
 ```yaml
+on: [push, pull_request]
 permissions:
   contents: read
 jobs:
@@ -58,6 +59,7 @@ The action sets `AWS_ENDPOINT_URL` for the steps after it, and most AWS librarie
 This runs your tests on five real servers, one job each.
 
 ```yaml
+on: [push, pull_request]
 permissions:
   contents: read
 jobs:

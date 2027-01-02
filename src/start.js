@@ -102,8 +102,10 @@ async function makeBuckets(server, keys, buckets) {
 function startRecorder(port, target, folder) {
   const errors = openSync(join(folder, 'recorder-errors.txt'), 'a');
   const script = join(import.meta.dirname, 'recorder.js');
+  // The recorder runs beside your tests, and GitHub gives this token only to actions.
+  const { ACTIONS_RUNTIME_TOKEN, ...env } = process.env;
   const recorder = spawn(process.execPath, [script, String(port), target.host, String(target.port), join(folder, 'requests.jsonl')], {
-    detached: true, stdio: ['ignore', 'ignore', errors, 'ipc'],
+    detached: true, env, stdio: ['ignore', 'ignore', errors, 'ipc'],
   });
   return new Promise((resolve, reject) => {
     recorder.once('exit', () => reject(new Error('The recorder stopped before it was ready.')));
