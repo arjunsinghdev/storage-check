@@ -1,6 +1,6 @@
 // Sends one signed request to an S3 server. Used only to get the server ready, never for your tests.
 // The signing steps are AWS Signature Version 4:
-// https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
+// https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sig-v4-header-based-auth.html
 import { createHash, createHmac } from 'node:crypto';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');

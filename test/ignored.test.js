@@ -164,11 +164,17 @@ test('still judges a file after thousands of clean-ups', () => {
   assert.deepEqual(kinds(save(1, 2, 'x'), ...cleanUps, save(7001, 7002, 'a', NEW)), []);
 });
 
+// Processor time, not the clock, so that other programs on a busy computer don't count.
+function milliseconds(action) {
+  const before = process.cpuUsage();
+  action();
+  const { user, system } = process.cpuUsage(before);
+  return (user + system) / 1000;
+}
+
 test('stays quick when thousands of requests hit one file', () => {
   const many = Array.from({ length: 20_000 }, (_, i) => save(2 * i, 2 * i + 1, `v${i}`, i % 2 ? VERSION(`v${i - 1}`) : {}));
-  const start = performance.now();
-  assert.deepEqual(kinds(...many), []);
-  assert.ok(performance.now() - start < 3000);
+  assert.ok(milliseconds(() => assert.deepEqual(kinds(...many), [])) < 3000);
 });
 
 test('stays small when a bucket is emptied after every test', () => {
@@ -177,9 +183,7 @@ test('stays small when a bucket is emptied after every test', () => {
     for (let i = 0; i < 30; i++) entries.push(save(entries.length, entries.length + 0.5, 'a', { path: `/b/${round}/${i}` }));
     entries.push(request('POST', entries.length, entries.length + 0.5, 200, { path: '/b', query: ['delete'] }));
   }
-  const start = performance.now();
-  assert.deepEqual(kinds(...entries.slice(0, 1), ...entries.slice(1, 60_000)), []);
-  assert.ok(performance.now() - start < 3000);
+  assert.ok(milliseconds(() => assert.deepEqual(kinds(...entries.slice(0, 60_000)), [])) < 3000);
 });
 
 // Sends real bytes through the recorder's reader. steps are [method, address, headers, body of the answer].
@@ -273,4 +277,80 @@ test('"data/" and "data" are two files when the bucket is in the host', () => {
 test('searching inside a file changes nothing', () => {
   const select = request('POST', 3, 4, 200, { path: '/zzz/other.csv', query: ['select', 'select-type'] });
   assert.deepEqual(kinds(save(1, 2, 'a', NEW), select, save(5, 6, 'b', NEW)), ['only-if-new']);
+});
+
+test('a folder that is deleted at once takes the lock with it, also on RustFS', () => {
+  for (const server of ['minio', 'rustfs']) {
+    const steps = [['PUT', '/b/locks/job', 'If-None-Match: *\r\n'], ['DELETE', '/b/locks', `x-${server}-force-delete: true\r\n`], ['PUT', '/b/locks/job', 'If-None-Match: *\r\n']];
+    assert.deepEqual(kinds(...recorded(...steps)), [], server);
+  }
+});
+
+test('"/app//lock" and "/app/lock" can be one file, as on SeaweedFS', () => {
+  const [one, two] = [{ path: '/b/app//lock' }, { path: '/b/app/lock' }];
+  assert.deepEqual(kinds(save(1, 2, 'a', { ...one, ...NEW }), request('DELETE', 3, 4, 204, two), save(5, 6, 'b', { ...one, ...NEW })), []);
+  assert.deepEqual(kinds(save(1, 2, 'a', { ...one, ...NEW }), save(5, 6, 'b', { ...two, ...NEW })), []); // and on Amazon they are two
+  assert.deepEqual(kinds(save(1, 2, 'a', { ...one, ...NEW }), save(5, 6, 'b', { ...one, ...NEW })), ['only-if-new']);
+});
+
+test('quiet when an upload whose answer got lost is finished again with another condition', () => {
+  const at = { query: ['uploadId'], upload: 'u1' };
+  const start = request('POST', 3, 4, 200, { query: ['uploads'], upload: 'u1' });
+  const lostAnswer = request('POST', 5, undefined, 0, { ...at, ...VERSION('a') });
+  const again = request('POST', 7, 8, 200, { ...at, ...VERSION('m-1'), etag: '"m-1"' });
+  assert.deepEqual(kinds(save(1, 2, 'a'), start, lostAnswer, again), []);
+});
+
+test('quiet when an upload that is older than a delete overlaps another save', () => {
+  const start = request('POST', 1, 2, 200, { query: ['uploads'], upload: 'u1' });
+  const finish = request('POST', 6, 7, 200, { query: ['uploadId'], upload: 'u1', etag: '"m-1"', ...NEW });
+  const gone = request('DELETE', 3, 4, 204);
+  assert.deepEqual(kinds(start, gone, save(5, 8, 'a', NEW), finish), []);
+  assert.deepEqual(kinds(gone, { ...start, begin: 4.2, end: 4.4 }, save(5, 8, 'a', NEW), finish), ['only-if-new']);
+});
+
+test('quiet when an archive was unpacked, because it may have replaced the file', () => {
+  const archive = (header) => recorded(['PUT', '/b/conf'], ['PUT', '/b/all.tar', header], ['PUT', '/b/conf', 'If-Match: "x"\r\n'])
+    .map((entry, i) => ({ ...entry, etag: ['"a"', '"t"', '"c"'][i] }));
+  assert.deepEqual(kinds(...archive('x-amz-meta-snowball-auto-extract: true\r\n')), []);
+  assert.deepEqual(kinds(...archive('')), ['only-if-unchanged']);
+});
+
+test('confirming a finished upload again through another host name is not a second save', () => {
+  const [one, two] = [{ host: 'one.s3.example.com', path: '/lock' }, { path: '/one/lock' }];
+  const finish = (begin, at) => request('POST', begin, begin + 1, 200, { ...at, query: ['uploadId'], upload: 'u1', etag: '"m-1"', ...NEW });
+  const start = request('POST', 1, 2, 200, { ...two, query: ['uploads'], upload: 'u1' });
+  assert.deepEqual(kinds(start, finish(3, one), save(5, 6, 'x', two), finish(7, two)), []);
+});
+
+test('the condition of an upload still counts after the same upload was finished again without one', () => {
+  const at = { query: ['uploadId'], upload: 'u1', etag: '"m-1"' };
+  const start = request('POST', 3, 4, 200, { query: ['uploads'], upload: 'u1' });
+  assert.deepEqual(kinds(save(1, 2, 'a'), start, request('POST', 5, 6, 200, { ...at, ...NEW }), request('POST', 7, 8, 200, at)), ['only-if-new']);
+  assert.deepEqual(kinds(save(1, 2, 'a'), start, request('POST', 5, 8, 200, { ...at, ...NEW }), request('POST', 6, 7, 200, at)), []); // the second may have been first
+});
+
+test('quiet when a read shows that someone changed the file without going through the recorder', () => {
+  const read = (begin, etag) => request('GET', begin, begin + 1, 200, { etag: `"${etag}"` });
+  assert.deepEqual(kinds(save(1, 2, 'a'), read(3, 'x'), save(5, 6, 'b', VERSION('x'))), []);
+  assert.deepEqual(kinds(save(1, 2, 'a'), request('DELETE', 3, 4, 204), read(5, 'x'), save(7, 8, 'b', VERSION('x'))), []);
+  assert.deepEqual(kinds(save(1, 2, 'b', VERSION('x')), read(3, 'x'), save(5, 6, 'c', VERSION('x'))), []);
+  assert.deepEqual(kinds(request('HEAD', 1, 2, 404), read(3, 'x'), save(5, 6, 'b', VERSION('x'))), []);
+  assert.deepEqual(kinds(request('DELETE', 2, 3, 204, VERSION('x')), read(4, 'x'), save(1, 6, 'b', VERSION('x'))), []); // the save started first, but came last
+  // Most programs read the version first. That was before the other save, or may have been.
+  assert.deepEqual(kinds(read(1, 'x'), save(3, 4, 'a'), save(5, 6, 'b', VERSION('x'))), ['only-if-unchanged']);
+  assert.deepEqual(kinds(read(2, 'x'), save(1, 4, 'a'), save(5, 6, 'b', VERSION('x'))), ['only-if-unchanged']);
+  assert.deepEqual(kinds(save(1, 2, 'a'), read(7, 'x'), save(3, 4, 'b', VERSION('x'))), ['only-if-unchanged']); // the read came later
+});
+
+test('an old version that is not there says nothing about the file', () => {
+  const look = request('GET', 3, 4, 404, { query: ['versionId'] });
+  assert.deepEqual(kinds(save(1, 2, 'a', NEW), look, save(5, 6, 'b', NEW)), ['only-if-new']);
+  assert.deepEqual(kinds(look, save(5, 6, 'b', VERSION('a'))), []);
+});
+
+test('quiet when name.localhost was the server and its bucket was deleted as "/b1/"', () => {
+  const at = (path) => ({ host: 'seaweed.localhost:9100', path });
+  const lock = { ...at('/b1/lock'), ...NEW };
+  assert.deepEqual(kinds(save(1, 2, 'a', lock), request('DELETE', 3, 4, 204, at('/b1/')), request('PUT', 5, 6, 200, at('/b1/')), save(7, 8, 'b', lock)), []);
 });

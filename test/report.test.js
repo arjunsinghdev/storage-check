@@ -34,6 +34,11 @@ test('groups refusals and leaves everyday answers out', () => {
   assert.equal(markdown.match(/^\| (?!Operation)/gm).length, 1);
 });
 
+test('a strange method cannot change the page', () => {
+  const { markdown } = makeReport({ ...server, entries: [entry('GET|</table><h1>', 400)] });
+  assert.match(markdown, /^\| GET&#124;&#60;\/table&#62;&#60;h1&#62; object \| 1 \| 400/m);
+});
+
 test('a missing bucket is not an everyday answer', () => {
   const { markdown } = makeReport({ ...server, entries: [entry('GET', 404, { code: 'NoSuchBucket' })] });
   assert.match(markdown, /`buckets` input/);

@@ -8,7 +8,7 @@ This GitHub Action watches the requests your own tests send. It reports when the
 
 ## What it has found
 
-Six well-known tools, each used by several programs at once, on five servers. [See the run](https://github.com/arjunsinghdev/storage-check/actions/runs/53031104222), or [the tests](test/tools).
+Six well-known tools, each with two or more writers on the same data, on five servers. [See the run](https://github.com/arjunsinghdev/storage-check/actions/runs/53031104222), or [the tests](test/tools).
 
 | Tool | Garage 2.6.0 | SeaweedFS, RustFS, Versity Gateway, MinIO |
 |---|---|---|
@@ -27,6 +27,7 @@ In each case the report named the cause and the file. Garage says openly that it
 Add one step after your server has started. Your tests then talk to port 9100, and everything is passed on.
 
 ```yaml
+on: [push, pull_request]
 permissions:
   contents: read
 jobs:
@@ -58,6 +59,7 @@ The action sets `AWS_ENDPOINT_URL` for the steps after it, and most AWS librarie
 This runs your tests on five real servers, one job each.
 
 ```yaml
+on: [push, pull_request]
 permissions:
   contents: read
 jobs:
@@ -158,7 +160,7 @@ It's plain JavaScript with no dependencies.
 
 - It proves ignored `If-None-Match: *` and `If-Match` conditions on requests that save, copy or delete a file. Conditions on reads, `If-Match: *` and requests with a `versionId` aren't checked. Other silent differences aren't detected yet.
 - It only sees what your tests send. "Nothing found" doesn't prove the server is safe.
-- It must see all changes. If something else deletes files behind its back, a report can be wrong.
+- It must see all changes. If something else changes or deletes a file behind its back, a report can be wrong, unless your tests read that file before they save to it.
 - If a test changes one file more than 1000 times, only the first 1000 changes are judged.
 - Files under a lifecycle or replication rule aren't judged after the rule is set, because the server may then change them by itself.
 - Plain HTTP only, on Linux runners. `server` also needs Docker and doesn't work inside a job that uses `container:`.
@@ -167,7 +169,7 @@ It's plain JavaScript with no dependencies.
 
 ## Working on it
 
-Run the unit tests with `npm test`. Nothing needs installing. Every pull request also runs [a test with the AWS command line](test/real-server.sh) on all five servers.
+Run the unit tests with `npm test`. Nothing needs installing. [One of them](test/random.test.js) makes up 40,000 busy moments on a server that follows the rules, and fails if storage check accuses it even once. Every pull request also runs [a test with the AWS command line](test/real-server.sh) on all five servers.
 
 ## License
 

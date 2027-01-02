@@ -1,6 +1,5 @@
 {
   "name": "storage-check",
-  "version": "0.1.0",
   "private": true,
   "description": "Find out when S3-style storage says yes to your tests and does something else",
   "license": "MIT",

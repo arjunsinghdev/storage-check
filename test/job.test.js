@@ -47,7 +47,7 @@ async function job(inputs, use) {
   const environment = { ...files, RUNNER_TEMP: folder, INPUT_TARGET: `http://localhost:${server.address().port}`, INPUT_PORT: String(port), ...inputs };
   const start = await run('start.js', environment);
   assert.equal(start.code, 0, start.output);
-  await use(port);
+  await use(port, files);
   const state = [...readFileSync(files.GITHUB_STATE, 'utf8').matchAll(/^(.+)<<(.+)\n([\s\S]*?)\n\2$/gm)].map(([, name, , value]) => [`STATE_${name}`, value]);
   const end = await run('finish.js', { ...environment, ...Object.fromEntries(state) });
   return { ...end, summary: readFileSync(files.GITHUB_STEP_SUMMARY, 'utf8'), variables: readFileSync(files.GITHUB_ENV, 'utf8') };
@@ -99,6 +99,28 @@ test('does not pass a strict job when the tests never reached the recorder', asy
   assert.match(output, /^::error title=.* was not tested/m);
 });
 
+test('does not pass a strict job when the server answered nothing', async (t) => {
+  const gone = http.createServer((request, response) => response.end());
+  await once(gone.listen(0, '127.0.0.1'), 'listening');
+  const { code, output, summary } = await job({ ...strict, INPUT_TARGET: `http://localhost:${gone.address().port}` }, async (port) => {
+    gone.close();
+    gone.closeAllConnections();
+    await assert.rejects(lock(port));
+  });
+  assert.equal(code, 1);
+  assert.match(output, /^::error title=.* was not tested/m);
+  assert.match(summary, /answered none of these requests/);
+});
+
+test('the recorder does not keep the token that GitHub gives to actions', { skip: process.platform !== 'linux' }, async () => {
+  await job({ ACTIONS_RUNTIME_TOKEN: 'only-for-actions', RUNNER_TRACKING_ID: 'kept' }, async (port, files) => {
+    const [, pid] = readFileSync(files.GITHUB_STATE, 'utf8').match(/^recorder<<.+\n(\d+)$/m);
+    const environment = readFileSync(`/proc/${pid}/environ`, 'utf8');
+    assert.match(environment, /RUNNER_TRACKING_ID=kept/); // GitHub finds leftover processes by it
+    assert.doesNotMatch(environment, /only-for-actions/);
+  });
+});
+
 test('a log that cannot be written does not cut off the tests', { timeout: 20_000 }, async () => {
   const full = join(mkdtempSync(join(tmpdir(), 'storage-check-test-')), 'full'); // while this file exists, the recorder's disk is full
   const preload = `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
@@ -141,12 +163,12 @@ test('does not pass a strict job when the recording is damaged or stopped early'
   assert.doesNotMatch(stopped.summary, /No ignored condition/);
 });
 
-test('notices a dead recorder even when signals to it succeed', { skip: process.platform === 'win32' }, async () => {
+for (const [how, last] of [['crashed', ''], ['was ended by a test', '{"finished":true}\n']]) test(`notices a recorder that ${how}, even when signals to it succeed`, { skip: process.platform === 'win32' }, async () => {
   const folder = mkdtempSync(join(tmpdir(), 'storage-check-test-'));
   const summary = join(folder, 'summary');
   writeFileSync(summary, '');
   writeFileSync(join(folder, 'recorder-errors.txt'), 'the reason it crashed');
-  writeFileSync(join(folder, 'requests.jsonl'), `${JSON.stringify({ method: 'PUT', host: 'h', path: '/b/a', query: [], options: [], begin: 1, status: 200, end: 2 })}\n`);
+  writeFileSync(join(folder, 'requests.jsonl'), `${JSON.stringify({ method: 'PUT', host: 'h', path: '/b/a', query: [], options: [], begin: 1, status: 200, end: 2 })}\n${last}`);
   const { output } = await run('finish.js', {
     NODE_OPTIONS: '--import "data:text/javascript,process.kill=()=>true"',
     GITHUB_STEP_SUMMARY: summary, STATE_folder: folder, STATE_title: 'server', STATE_recorder: '4194304',

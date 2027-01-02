@@ -39,7 +39,7 @@ export function makeReport({ title, tested = '', conditions = '', entries: all, 
     lines.push('## Refused', '', '| Operation | Times | Answer | What the server said | What it means |', '|---|---|---|---|---|');
     for (const row of refused.rows.slice(0, MAX_ROWS)) {
       const hint = HINTS.find(({ when }) => when(row));
-      lines.push(`| ${row.name} | ${row.times} | ${row.status || 'none'} ${cell(row.code)} | ${cell(row.message)} | ${(tested && hint?.started) || hint?.text || ''} |`);
+      lines.push(`| ${cell(row.name)} | ${row.times} | ${row.status || 'none'} ${cell(row.code)} | ${cell(row.message)} | ${(tested && hint?.started) || hint?.text || ''} |`);
     }
     if (refused.rows.length > MAX_ROWS) lines.push('', `${refused.rows.length - MAX_ROWS} more kinds aren't shown.`);
     lines.push('');
@@ -67,6 +67,7 @@ function explainIgnored(ignored, conditions) {
 
 // "Nothing was found" and "nothing was tried" are different results.
 function nothingIgnored(entries) {
+  if (!entries.some(({ status }) => status)) return '**The server answered none of these requests, so nothing was checked.**';
   const asked = entries.filter((entry) => ['PUT', 'POST', 'DELETE'].includes(entry.method) && (entry['if-none-match'] || entry['if-match']));
   const kept = asked.filter(({ status }) => status === 412).length;
   const byItself = entries.some(({ method, status, query }) => method === 'PUT' && status < 300 && (query.includes('lifecycle') || query.includes('replication')));

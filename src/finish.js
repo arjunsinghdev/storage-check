@@ -36,9 +36,10 @@ if (container) {
 // process can still look alive, so only its last line counts.
 async function stopRecorder() {
   try {
+    const early = lastLine() === LAST_LINE; // something else ended it during the job
     process.kill(recorder);
     if (process.platform === 'win32') return true; // Windows ends it at once, without a last line. Only for trying things out
-    for (let left = 30; left; left--) {
+    for (let left = early ? 0 : 30; left; left--) {
       if (lastLine() === LAST_LINE) return true;
       await wait(100);
     }
@@ -83,5 +84,6 @@ function report(complete) {
   if (ignored.length) problem(`${title} ignored a condition`, 'A request that should have been refused was accepted. See the storage check report on this page.');
   if (incomplete) problem('Ignored conditions were not checked', 'Some requests are missing from the recording. See the storage check report on this page.');
   else if (!requests) problem(`${title} was not tested`, 'Your tests sent nothing to it. They probably use another address.');
+  else if (!unreadable && !entries.some(({ status }) => status)) problem(`${title} was not tested`, 'It answered none of the requests your tests sent. See the storage check report on this page.');
   if (unreadable) problem('Ignored conditions were not checked', `${unreadable} of the connections could not be read. Only plain HTTP/1.1 is understood. See the storage check report on this page.`);
 }
