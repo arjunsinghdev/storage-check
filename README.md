@@ -169,7 +169,7 @@ It's plain JavaScript with no dependencies.
 
 ## Working on it
 
-Run the unit tests with `npm test`. Nothing needs installing. Every pull request also runs [a test with the AWS command line](test/real-server.sh) on all five servers.
+Run the unit tests with `npm test`. Nothing needs installing. [One of them](test/random.test.js) makes up 40,000 busy moments on a server that follows the rules, and fails if storage check accuses it even once. Every pull request also runs [a test with the AWS command line](test/real-server.sh) on all five servers.
 
 ## License
 

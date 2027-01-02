@@ -278,3 +278,67 @@ test('searching inside a file changes nothing', () => {
   const select = request('POST', 3, 4, 200, { path: '/zzz/other.csv', query: ['select', 'select-type'] });
   assert.deepEqual(kinds(save(1, 2, 'a', NEW), select, save(5, 6, 'b', NEW)), ['only-if-new']);
 });
+
+test('a folder that is deleted at once takes the lock with it, also on RustFS', () => {
+  for (const server of ['minio', 'rustfs']) {
+    const steps = [['PUT', '/b/locks/job', 'If-None-Match: *\r\n'], ['DELETE', '/b/locks', `x-${server}-force-delete: true\r\n`], ['PUT', '/b/locks/job', 'If-None-Match: *\r\n']];
+    assert.deepEqual(kinds(...recorded(...steps)), [], server);
+  }
+});
+
+test('"/app//lock" and "/app/lock" can be one file, as on SeaweedFS', () => {
+  const [one, two] = [{ path: '/b/app//lock' }, { path: '/b/app/lock' }];
+  assert.deepEqual(kinds(save(1, 2, 'a', { ...one, ...NEW }), request('DELETE', 3, 4, 204, two), save(5, 6, 'b', { ...one, ...NEW })), []);
+  assert.deepEqual(kinds(save(1, 2, 'a', { ...one, ...NEW }), save(5, 6, 'b', { ...two, ...NEW })), []); // and on Amazon they are two
+  assert.deepEqual(kinds(save(1, 2, 'a', { ...one, ...NEW }), save(5, 6, 'b', { ...one, ...NEW })), ['only-if-new']);
+});
+
+test('quiet when an upload whose answer got lost is finished again with another condition', () => {
+  const at = { query: ['uploadId'], upload: 'u1' };
+  const start = request('POST', 3, 4, 200, { query: ['uploads'], upload: 'u1' });
+  const lostAnswer = request('POST', 5, undefined, 0, { ...at, ...VERSION('a') });
+  const again = request('POST', 7, 8, 200, { ...at, ...VERSION('m-1'), etag: '"m-1"' });
+  assert.deepEqual(kinds(save(1, 2, 'a'), start, lostAnswer, again), []);
+});
+
+test('quiet when an upload that is older than a delete overlaps another save', () => {
+  const start = request('POST', 1, 2, 200, { query: ['uploads'], upload: 'u1' });
+  const finish = request('POST', 6, 7, 200, { query: ['uploadId'], upload: 'u1', etag: '"m-1"', ...NEW });
+  const gone = request('DELETE', 3, 4, 204);
+  assert.deepEqual(kinds(start, gone, save(5, 8, 'a', NEW), finish), []);
+  assert.deepEqual(kinds(gone, { ...start, begin: 4.2, end: 4.4 }, save(5, 8, 'a', NEW), finish), ['only-if-new']);
+});
+
+test('quiet when an archive was unpacked, because it may have replaced the file', () => {
+  const archive = (header) => recorded(['PUT', '/b/conf'], ['PUT', '/b/all.tar', header], ['PUT', '/b/conf', 'If-Match: "x"\r\n'])
+    .map((entry, i) => ({ ...entry, etag: ['"a"', '"t"', '"c"'][i] }));
+  assert.deepEqual(kinds(...archive('x-amz-meta-snowball-auto-extract: true\r\n')), []);
+  assert.deepEqual(kinds(...archive('')), ['only-if-unchanged']);
+});
+
+test('confirming a finished upload again through another host name is not a second save', () => {
+  const [one, two] = [{ host: 'one.s3.example.com', path: '/lock' }, { path: '/one/lock' }];
+  const finish = (begin, at) => request('POST', begin, begin + 1, 200, { ...at, query: ['uploadId'], upload: 'u1', etag: '"m-1"', ...NEW });
+  const start = request('POST', 1, 2, 200, { ...two, query: ['uploads'], upload: 'u1' });
+  assert.deepEqual(kinds(start, finish(3, one), save(5, 6, 'x', two), finish(7, two)), []);
+});
+
+test('only-if-unchanged: reports a file that was not there a moment ago', () => {
+  const look = request('HEAD', 1, 2, 404);
+  assert.deepEqual(kinds(look, save(3, 4, 'b', VERSION('a'))), ['only-if-unchanged']);
+  assert.deepEqual(kinds(look, save(3, 4, 'a'), save(5, 6, 'b', VERSION('a'))), []);
+  assert.deepEqual(kinds(look, request('PUT', 3, undefined, 0), save(5, 6, 'b', VERSION('a'))), []); // no answer, but it may have worked
+  assert.deepEqual(kinds(look, request('DELETE', 3, 4, 204, { query: ['versionId'] }), save(5, 6, 'b', VERSION('a'))), []); // an older version is back
+});
+
+test('an old version that is not there says nothing about the file', () => {
+  const look = request('GET', 3, 4, 404, { query: ['versionId'] });
+  assert.deepEqual(kinds(save(1, 2, 'a', NEW), look, save(5, 6, 'b', NEW)), ['only-if-new']);
+  assert.deepEqual(kinds(look, save(5, 6, 'b', VERSION('a'))), []);
+});
+
+test('quiet when name.localhost was the server and its bucket was deleted as "/b1/"', () => {
+  const at = (path) => ({ host: 'seaweed.localhost:9100', path });
+  const lock = { ...at('/b1/lock'), ...NEW };
+  assert.deepEqual(kinds(save(1, 2, 'a', lock), request('DELETE', 3, 4, 204, at('/b1/')), request('PUT', 5, 6, 200, at('/b1/')), save(7, 8, 'b', lock)), []);
+});

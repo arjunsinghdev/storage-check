@@ -142,7 +142,7 @@ function describe(method, address, headers) {
     if (name === 'uploadId') entry.upload = shortCode(value);
   }
   for (const name of Object.keys(headers)) {
-    if (name.startsWith('x-amz-') || name === 'range' || name === 'x-minio-force-delete') entry.options.push(name);
+    if (name.startsWith('x-amz-') || name === 'range' || /^x-(minio|rustfs)-force-delete$/.test(name)) entry.options.push(name);
   }
   for (const name of ['if-match', 'if-none-match']) {
     if (headers[name]) entry[name] = headers[name];

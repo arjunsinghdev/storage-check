@@ -83,24 +83,25 @@ function sortChanges(entries) {
   const elsewhere = new Map();
   const uploads = new Map(); // when each multipart upload started
   const completed = new Map(); // and the request that finished it
-  const severalPlaces = new Set(entries.map(place)).size > 1;
+  const severalNames = new Set(entries.map(place)).size > 1 || entries.some((entry) => oneSlash(decode(entry.path)) !== decode(entry.path));
   for (const entry of [...entries].sort((a, b) => a.begin - b.begin)) {
     const name = operation(entry);
     const { bucket, key } = locate(entry);
     const where = place(entry);
     const path = decode(entry.path);
     const file = `${where} ${path}`;
-    const upload = `${file} ${entry.upload}`;
+    const upload = `${sameEnding(path)} ${entry.upload}`; // the host name can differ
     if (name === 'CreateMultipartUpload' && !uploads.has(upload)) uploads.set(upload, entry.begin);
 
     // A read that finds nothing also counts: the file was gone at that moment.
-    const missing = entry.status === 404 && ['GetObject', 'HeadObject', 'GET file or bucket', 'HEAD file or bucket'].includes(name);
+    const missing = entry.status === 404 && !entry.query.includes('versionId') && ['GetObject', 'HeadObject', 'GET file or bucket', 'HEAD file or bucket'].includes(name);
     const refused = (entry.status >= 400 && entry.status < 500) || entry.status === 501; // 501: the server doesn't have this
     if (!missing && (refused || harmless(entry.method, name))) continue;
 
     const end = entry.end ?? Infinity; // no answer: the server may still act on it later
-    const oneFile = WRITES.includes(name) || missing || (name === 'DeleteObject' && !entry.options.includes('x-minio-force-delete'));
-    if (!oneFile) {
+    const oneFile = WRITES.includes(name) || missing || (name === 'DeleteObject' && !entry.options.some((option) => option.endsWith('-force-delete')));
+    // MinIO and RustFS unpack an archive that is sent with this header into many files.
+    if (!oneFile || entry.options.some((option) => option.endsWith('snowball-auto-extract'))) {
       const root = `/${path.split('/')[1]}`; // the bucket, or "/" when the whole host is one
       const inBucket = (other) => !ONE_BUCKET.includes(name) || root === '/' || other.path === root || other.path.startsWith(`${root}/`);
       // Once a bucket has such a rule, the server may change files by itself at any time.
@@ -109,10 +110,14 @@ function sortChanges(entries) {
       continue;
     }
     // "/b/a" at one host name and "/a" at another can be one file, and so can "/a" and "/a".
-    const sameFile = (other) => other.place !== where && (other.path.endsWith(path) || path.endsWith(other.path));
-    if (severalPlaces && !missing) add(elsewhere, sameEnding(path), { begin: entry.begin, end, removes: true, restores: true, touches: sameFile });
-    // At "name.localhost", "/b" can still be a bucket, and then everything in it is gone.
-    if (where && name === 'DeleteObject') add(elsewhere, inside(where, path), { begin: entry.begin, end, removes: true, restores: true, touches: (other) => other.path !== path });
+    // SeaweedFS also sees "/b//a" and "/b/a" as one file.
+    const sameFile = (other) => {
+      const [one, two] = [oneSlash(other.path), oneSlash(path)];
+      return other.place === where ? one === two && other.path !== path : one.endsWith(two) || two.endsWith(one);
+    };
+    if (severalNames && !missing) add(elsewhere, sameEnding(path), { begin: entry.begin, end, removes: true, restores: true, touches: sameFile });
+    // At "name.localhost", "/b" or "/b/" can still be a bucket, and then everything in it is gone.
+    if (where && name === 'DeleteObject' && /^\/[^/]+\/?$/.test(path)) add(elsewhere, inside(path), { begin: entry.begin, end, removes: true, restores: true, touches: (other) => other.path !== path });
 
     const writes = WRITES.includes(name);
     const oneVersion = entry.query.includes('versionId');
@@ -131,9 +136,11 @@ function sortChanges(entries) {
       change.since = uploads.get(upload) ?? 0;
       // An upload can be finished only once. Asking again just gets the same answer again.
       const earlier = entry.upload && completed.get(upload);
-      if (earlier?.worked) continue;
       if (earlier) {
-        Object.assign(earlier, { ...change, begin: earlier.begin, end: change.worked ? end : Math.max(end, earlier.end) });
+        const sameCondition = earlier.onlyIfNew === change.onlyIfNew && earlier.onlyIfVersion === change.onlyIfVersion;
+        if (!earlier.worked) Object.assign(earlier, { ...change, begin: earlier.begin, end: change.worked ? end : Math.max(end, earlier.end) });
+        // The first try may have done it, and then the condition of the second never mattered.
+        if (!sameCondition) Object.assign(earlier, { onlyIfNew: false, onlyIfVersion: undefined });
         continue;
       }
       completed.set(upload, change);
@@ -143,9 +150,10 @@ function sortChanges(entries) {
   return { files, wide, elsewhere };
 }
 
-const sameEnding = (path) => `ends with ${path.slice(path.lastIndexOf('/'))}`;
-const inside = (where, path) => `in ${where}${path}/`;
-const nearby = ({ place, path }) => [sameEnding(path), inside(place, `/${path.split('/')[1]}`)];
+const nearby = ({ path }) => [sameEnding(path), inside(path)];
+const oneSlash = (path) => path.replace(/[\\/]+/g, '/');
+const inside = (path) => `in /${path.split('/')[1]}/`;
+const sameEnding = (path) => oneSlash(path).replace(/.*(?=\/)/s, '');
 
 function add(lists, name, item) {
   if (lists.has(name)) lists.get(name).push(item);
@@ -171,7 +179,9 @@ function between(other, first, last) {
   if (other === first || other === last) return false;
   // "Not found" while neither was finished: the file just wasn't there yet.
   if (other.missing && other.begin < Math.min(first.end, last.end)) return false;
-  return other.end > (first.since ?? first.begin) && other.begin < Math.max(first.end, last.end);
+  // When they overlapped, either may have been the first.
+  const start = Math.min(first.since ?? first.begin, before(first, last) ? Infinity : (last.since ?? last.begin));
+  return other.end > start && other.begin < Math.max(first.end, last.end);
 }
 
 // True if the file certainly existed when `change` was told "only if it doesn't exist".
@@ -194,6 +204,10 @@ function fileHadChanged(change, all) {
     // Deleting a file that is already gone is fine: Amazon says yes to that, whatever version was asked for.
     if (previous.removes ? !change.removes : previous.etag && previous.etag !== wanted) return true;
   }
+
+  // A read found nothing, and nothing can have brought the file back since.
+  const gone = all.findLast((other) => other.missing && before(other, change));
+  if (gone && !change.removes && !all.some((other) => (!other.removes || other.restores) && between(other, gone, change))) return true;
 
   // Two requests can't both replace the same version, unless something put that version back in between.
   if (!change.removes && (!change.etag || change.etag === wanted)) return false;
